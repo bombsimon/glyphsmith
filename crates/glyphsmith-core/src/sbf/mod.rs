@@ -1,0 +1,370 @@
+//! Reading and writing snowb-bmf `.sbf` project files.
+//!
+//! A file is the ASCII signature `SnowBambooBMF`, three version bytes and a protobuf `Project`.
+//! See <https://github.com/SilenceLeo/snowb-bmf/tree/main/src/file/conversion/fileTypes/sbf>.
+
+mod legacy;
+pub mod readable;
+mod wire;
+
+use std::fmt;
+
+use prost::Message;
+use thiserror::Error;
+
+include!(concat!(env!("OUT_DIR"), "/_.rs"));
+
+const SIGNATURE: &[u8] = b"SnowBambooBMF";
+const HEADER_LENGTH: usize = SIGNATURE.len() + 3;
+
+/// A snowb schema version, ordered so migrations can compare against it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SbfVersion {
+    pub major: u8,
+    pub minor: u8,
+    pub patch: u8,
+}
+
+impl SbfVersion {
+    pub const fn new(major: u8, minor: u8, patch: u8) -> Self {
+        Self {
+            major,
+            minor,
+            patch,
+        }
+    }
+
+    /// The version files are written as.
+    pub const CURRENT: Self = Self::new(1, 3, 0);
+
+    /// Every version snowb has released, which are the ones it can read.
+    pub const SUPPORTED: [Self; 10] = [
+        Self::new(1, 0, 0),
+        Self::new(1, 0, 1),
+        Self::new(1, 0, 2),
+        Self::new(1, 1, 0),
+        Self::new(1, 1, 1),
+        Self::new(1, 1, 2),
+        Self::new(1, 2, 0),
+        Self::new(1, 2, 1),
+        Self::new(1, 2, 2),
+        Self::new(1, 3, 0),
+    ];
+}
+
+impl fmt::Display for SbfVersion {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum SbfError {
+    #[error("not a snowb-bmf file, the SnowBambooBMF signature is missing")]
+    MissingSignature,
+    #[error("unsupported snowb-bmf version {0}")]
+    UnsupportedVersion(SbfVersion),
+    #[error("invalid project data: {0}")]
+    Decode(#[from] prost::DecodeError),
+    #[error("invalid project data in a pre-1.1.2 file: {0}")]
+    LegacyDecode(#[from] wire::WireError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error("invalid readable project: {0}")]
+    ReadableSyntax(#[from] toml::de::Error),
+    #[error("could not write readable project: {0}")]
+    ReadableWrite(#[from] toml::ser::Error),
+    #[error("readable project version {0} is not supported, expected {expected}", expected = SbfVersion::CURRENT)]
+    ReadableVersion(String),
+}
+
+/// snowb always gives a project a space glyph, whatever its text.
+const ALWAYS_PRESENT_GLYPH: char = ' ';
+
+impl Project {
+    /// Gives every character a complete glyph entry, as snowb writes them.
+    ///
+    /// snowb loads the glyph list as stored without deriving it from the text, so a file
+    /// missing entries would show missing glyphs there.
+    pub fn fill_glyph_entries(&mut self) {
+        let letters: Vec<String> = std::iter::once(ALWAYS_PRESENT_GLYPH)
+            .chain(self.text.chars())
+            .map(String::from)
+            .collect();
+
+        for letter in letters {
+            self.glyphs.entry(letter).or_default();
+        }
+
+        for (letter, glyph) in &mut self.glyphs {
+            glyph.letter.clone_from(letter);
+            glyph.adjust_metric.get_or_insert_default();
+        }
+    }
+
+    fn font_files(&mut self) -> &mut Vec<FontResource> {
+        &mut self
+            .style
+            .get_or_insert_default()
+            .font
+            .get_or_insert_default()
+            .fonts
+    }
+
+    /// Removes a font file. Glyphs drawn from it go back to the project's own fonts.
+    pub fn remove_font(&mut self, index: usize) {
+        let fonts = self.font_files();
+
+        if index >= fonts.len() {
+            return;
+        }
+
+        fonts.remove(index);
+        self.remap_glyph_sources(|font_index| match font_index.cmp(&index) {
+            std::cmp::Ordering::Less => Some(font_index),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(font_index - 1),
+        });
+    }
+
+    /// Makes a font file the main font, keeping the others in order as fallbacks.
+    pub fn move_font_to_front(&mut self, index: usize) {
+        let fonts = self.font_files();
+
+        if index >= fonts.len() {
+            return;
+        }
+
+        let font = fonts.remove(index);
+        fonts.insert(0, font);
+        self.remap_glyph_sources(|font_index| match font_index.cmp(&index) {
+            std::cmp::Ordering::Less => Some(font_index + 1),
+            std::cmp::Ordering::Equal => Some(0),
+            std::cmp::Ordering::Greater => Some(font_index),
+        });
+    }
+
+    /// Points glyph sources at new font positions, dropping those mapped to `None`.
+    fn remap_glyph_sources(&mut self, remap: impl Fn(usize) -> Option<usize>) {
+        for glyph in self.glyphs.values_mut() {
+            let new_index = glyph
+                .source
+                .as_ref()
+                .and_then(|source| usize::try_from(source.font_index).ok())
+                .map(&remap);
+
+            match (new_index, glyph.source.as_mut()) {
+                (Some(Some(new_index)), Some(source)) => source.font_index = new_index as i32,
+                (Some(None), _) => glyph.source = None,
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Returns the version a file was written with, without decoding the project.
+pub fn read_version(bytes: &[u8]) -> Result<SbfVersion, SbfError> {
+    if bytes.len() < HEADER_LENGTH || !bytes.starts_with(SIGNATURE) {
+        return Err(SbfError::MissingSignature);
+    }
+
+    let version_bytes = &bytes[SIGNATURE.len()..HEADER_LENGTH];
+
+    Ok(SbfVersion::new(
+        version_bytes[0],
+        version_bytes[1],
+        version_bytes[2],
+    ))
+}
+
+/// Decodes a file of any released version into the current schema.
+pub fn decode(bytes: &[u8]) -> Result<Project, SbfError> {
+    let version = read_version(bytes)?;
+
+    if !SbfVersion::SUPPORTED.contains(&version) {
+        return Err(SbfError::UnsupportedVersion(version));
+    }
+
+    let payload = legacy::upgrade_wire_format(&bytes[HEADER_LENGTH..], version)?;
+    let mut project = Project::decode(payload.as_slice())?;
+    legacy::apply_migrations(&mut project, version);
+
+    Ok(project)
+}
+
+/// Encodes a project as a file of the current version.
+pub fn encode(project: &Project) -> Vec<u8> {
+    let version = SbfVersion::CURRENT;
+    let mut bytes = Vec::with_capacity(HEADER_LENGTH + project.encoded_len());
+    bytes.extend_from_slice(SIGNATURE);
+    bytes.extend_from_slice(&[version.major, version.minor, version.patch]);
+    project
+        .encode(&mut bytes)
+        .expect("a Vec grows to fit the encoded project");
+
+    bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &[u8] = include_bytes!("../../tests/fixtures/comic_relief_110_stroke.sbf");
+
+    #[test]
+    fn decodes_sample_project() {
+        let project = decode(SAMPLE).unwrap();
+        let style = project.style.as_ref().unwrap();
+        let font = style.font.as_ref().unwrap();
+        let stroke = style.stroke.as_ref().unwrap();
+        let layout = project.layout.as_ref().unwrap();
+
+        assert_eq!(read_version(SAMPLE).unwrap(), SbfVersion::CURRENT);
+        assert_eq!(project.text, "0123456789:");
+        assert_eq!(font.size, 110);
+        assert!((font.line_height - 1.395).abs() < 0.001);
+        assert_eq!(font.fonts.len(), 1);
+        assert_eq!(&font.fonts[0].font[..4], &[0, 1, 0, 0]);
+        assert!(style.use_stroke);
+        assert_eq!(stroke.width, 8);
+        assert_eq!(stroke.line_join, "round");
+        assert_eq!((layout.padding, layout.spacing), (1, 1));
+        assert_eq!(project.glyphs.len(), 12);
+        assert!(project.glyphs.contains_key(" "));
+    }
+
+    #[test]
+    fn round_trips_sample_project() {
+        let project = decode(SAMPLE).unwrap();
+
+        assert_eq!(decode(&encode(&project)).unwrap(), project);
+    }
+
+    #[test]
+    fn round_trips_glyph_source_extension() {
+        let mut project = decode(SAMPLE).unwrap();
+        project.glyphs.get_mut("0").unwrap().source = Some(GlyphSource {
+            font_index: 1,
+            letter: "\u{f54b}".to_owned(),
+            scale: 0.8,
+        });
+
+        assert_eq!(decode(&encode(&project)).unwrap(), project);
+    }
+
+    #[test]
+    fn fills_glyph_entries_like_snowb() {
+        let mut project = Project {
+            text: "ab".to_owned(),
+            ..Default::default()
+        };
+        project.glyphs.insert(
+            "b".to_owned(),
+            GlyphFont {
+                source: Some(GlyphSource::default()),
+                ..Default::default()
+            },
+        );
+
+        project.fill_glyph_entries();
+
+        assert_eq!(project.glyphs.keys().collect::<Vec<_>>(), [" ", "a", "b"]);
+
+        for (letter, glyph) in &project.glyphs {
+            assert_eq!(&glyph.letter, letter);
+            assert_eq!(glyph.adjust_metric, Some(Metric::default()));
+        }
+
+        assert!(project.glyphs["b"].source.is_some());
+    }
+
+    #[test]
+    fn sample_glyph_entries_are_already_complete() {
+        let project = decode(SAMPLE).unwrap();
+        let mut filled = project.clone();
+
+        filled.fill_glyph_entries();
+
+        assert_eq!(filled, project);
+    }
+
+    fn project_with_fonts(font_count: u8, source_font: i32) -> Project {
+        let mut project = Project {
+            text: "#".to_owned(),
+            ..Default::default()
+        };
+        *project.font_files() = (0..font_count)
+            .map(|marker| FontResource { font: vec![marker] })
+            .collect();
+        project.glyphs.insert(
+            "#".to_owned(),
+            GlyphFont {
+                source: Some(GlyphSource {
+                    font_index: source_font,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+
+        project
+    }
+
+    fn source_font(project: &Project) -> Option<i32> {
+        project.glyphs["#"]
+            .source
+            .as_ref()
+            .map(|source| source.font_index)
+    }
+
+    #[test]
+    fn removing_a_font_keeps_sources_on_their_font() {
+        let mut project = project_with_fonts(3, 2);
+
+        project.remove_font(1);
+
+        assert_eq!(project.font_files()[1].font, [2]);
+        assert_eq!(source_font(&project), Some(1));
+    }
+
+    #[test]
+    fn removing_a_source_font_drops_the_source() {
+        let mut project = project_with_fonts(3, 2);
+
+        project.remove_font(2);
+
+        assert_eq!(source_font(&project), None);
+    }
+
+    #[test]
+    fn moving_a_font_to_front_keeps_sources_on_their_font() {
+        let mut moved_source = project_with_fonts(3, 2);
+        let mut shifted_source = project_with_fonts(3, 0);
+
+        moved_source.move_font_to_front(2);
+        shifted_source.move_font_to_front(2);
+
+        assert_eq!(moved_source.font_files()[0].font, [2]);
+        assert_eq!(source_font(&moved_source), Some(0));
+        assert_eq!(source_font(&shifted_source), Some(1));
+    }
+
+    #[test]
+    fn rejects_files_without_signature() {
+        assert!(matches!(
+            decode(b"NotASnowBambooFile"),
+            Err(SbfError::MissingSignature)
+        ));
+    }
+
+    #[test]
+    fn rejects_unreleased_versions() {
+        let mut bytes = SIGNATURE.to_vec();
+        bytes.extend_from_slice(&[1, 9, 0]);
+
+        assert!(matches!(
+            decode(&bytes),
+            Err(SbfError::UnsupportedVersion(version)) if version == SbfVersion::new(1, 9, 0)
+        ));
+    }
+}

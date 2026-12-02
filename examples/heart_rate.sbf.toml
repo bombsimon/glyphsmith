@@ -1,0 +1,34 @@
+# A heart rate font: Comic Relief digits with a Font Awesome heart under `#`.
+# Build it with `gsmith build examples/heart_rate.sbf.toml --screen 416`.
+
+version = "1.3.0"
+font_files = [
+    "fonts/ComicRelief-Regular.ttf",
+    "fonts/FontAwesome7Free-Solid-900.otf",
+]
+
+[project]
+name = "Heart rate"
+text = "0123456789-#"
+
+[project.glyphs."#".source]
+font_index = 1
+letter = "U+F004"
+scale = 0.85
+
+[project.glyphs."#".adjust_metric]
+x_advance = 2
+y_offset = -1
+
+[project.style.font]
+size = 34
+line_height = 1.395
+reference_screen = 454
+
+[project.style.fill]
+color = "rgba(255,255,255,1)"
+
+[project.layout]
+spacing = 1
+auto = true
+page = 1
