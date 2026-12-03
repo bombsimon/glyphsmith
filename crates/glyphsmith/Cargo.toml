@@ -14,6 +14,7 @@ glyphsmith-core = { version = "0.1.0", path = "../glyphsmith-core" }
 eframe = { version = "0.38.0", features = ["persistence"] }
 egui = "0.38.0"
 rfd = "0.18.0"
+serde = { version = "1.0.229", features = ["derive"] }
 tiny-skia = "0.12.0"
 
 # The system UI font is found by name on Windows and Linux.

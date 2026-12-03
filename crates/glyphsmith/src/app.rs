@@ -16,7 +16,7 @@ use crate::document::{Document, export_font};
 use crate::font_panel::FontPanel;
 use crate::glyph_panel::GlyphPanel;
 use crate::menu::{Command, Menu};
-use crate::preview::DevicePreview;
+use crate::preview::{CanvasSettings, DevicePreview};
 use crate::theme;
 
 /// The height of the macOS title bar, which the toolbar sits under in the same colour.
@@ -73,6 +73,7 @@ impl StudioApp {
         context: &egui::Context,
         project_path: Option<PathBuf>,
         device_source: DeviceSource,
+        canvas: CanvasSettings,
     ) -> Self {
         theme::install(context);
         let mut app = Self {
@@ -81,7 +82,7 @@ impl StudioApp {
             build_error: None,
             needs_rebuild: true,
             built_for_screen: None,
-            preview: DevicePreview::new(device_source),
+            preview: DevicePreview::new(device_source, canvas),
             font_panel: FontPanel::new(),
             glyph_panel: GlyphPanel::new(),
             status: None,
@@ -406,10 +407,12 @@ impl StudioApp {
 
 /// Where the chosen device source is remembered between launches.
 pub const DEVICE_SOURCE_KEY: &str = "device_source";
+pub const CANVAS_KEY: &str = "canvas";
 
 impl eframe::App for StudioApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, DEVICE_SOURCE_KEY, self.preview.source());
+        eframe::set_value(storage, CANVAS_KEY, self.preview.canvas_settings());
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -468,7 +471,7 @@ impl eframe::App for StudioApp {
             .inner;
 
         egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(theme::canvas_color(ui)))
+            .frame(Frame::NONE.fill(self.preview.canvas_color(ui)))
             .show(ui, |ui| {
                 let available = ui.available_size() - Vec2::splat(2.0 * CANVAS_PADDING);
                 self.preview.fit_zoom(ui, available);

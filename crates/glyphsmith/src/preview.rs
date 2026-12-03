@@ -13,6 +13,7 @@ use glyphsmith_core::sbf::ReferenceScreen;
 use glyphsmith_core::target::ExportTarget;
 
 use crate::atlas::BuiltFont;
+use crate::device_art;
 use crate::text_input::matches_search;
 use crate::theme;
 
@@ -117,8 +118,28 @@ impl ScreenMapping {
     }
 }
 
+/// How the canvas around the device looks, remembered between launches.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CanvasSettings {
+    /// The colour behind the device as RGB, or `None` to follow the light or dark theme.
+    pub color: Option<[u8; 3]>,
+    /// Clears the white page most Connect IQ device images are drawn on.
+    pub remove_device_white: bool,
+}
+
+impl Default for CanvasSettings {
+    fn default() -> Self {
+        Self {
+            color: None,
+            remove_device_white: true,
+        }
+    }
+}
+
 pub struct DevicePreview {
     source: DeviceSource,
+    canvas: CanvasSettings,
     catalog: DeviceCatalog,
     device_id: String,
     /// The screen used when "Custom size" is picked.
@@ -157,12 +178,13 @@ pub fn fitted_zoom(art_size: Vec2, available: Vec2) -> f32 {
 }
 
 impl DevicePreview {
-    pub fn new(source: DeviceSource) -> Self {
+    pub fn new(source: DeviceSource, canvas: CanvasSettings) -> Self {
         let catalog = DeviceCatalog::from_source(&source);
         let device_id = Self::default_device_id(&catalog);
 
         Self {
             source,
+            canvas,
             catalog,
             device_id,
             custom_screen: Device::custom(454, 454, ScreenShape::Round),
@@ -257,6 +279,18 @@ impl DevicePreview {
 
     pub fn source(&self) -> &DeviceSource {
         &self.source
+    }
+
+    pub fn canvas_settings(&self) -> &CanvasSettings {
+        &self.canvas
+    }
+
+    /// The colour behind the device: the user's choice, or the theme's.
+    pub fn canvas_color(&self, ui: &Ui) -> Color32 {
+        self.canvas.color.map_or_else(
+            || theme::canvas_color(ui),
+            |[red, green, blue]| Color32::from_rgb(red, green, blue),
+        )
     }
 
     /// Switches where devices come from, keeping the selected device when it still exists.
@@ -442,6 +476,50 @@ impl DevicePreview {
             {
                 self.load_background_image(ui, &path);
             }
+        });
+
+        self.canvas_settings_rows(ui);
+    }
+
+    /// The canvas colour and whether device images lose their white page.
+    fn canvas_settings_rows(&mut self, ui: &mut Ui) {
+        theme::property_row(ui, "Canvas", |ui| {
+            let mut color = self.canvas_color(ui);
+
+            if egui::color_picker::color_edit_button_srgba(
+                ui,
+                &mut color,
+                egui::color_picker::Alpha::Opaque,
+            )
+            .on_hover_text("The colour around the device")
+            .changed()
+            {
+                self.canvas.color = Some([color.r(), color.g(), color.b()]);
+            }
+
+            if self.canvas.color.is_some()
+                && ui
+                    .button("Reset")
+                    .on_hover_text("Follow the light or dark appearance")
+                    .clicked()
+            {
+                self.canvas.color = None;
+            }
+        });
+
+        theme::property_row(ui, "Device art", |ui| {
+            ui.label("Remove white");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if theme::toggle(ui, &mut self.canvas.remove_device_white)
+                    .on_hover_text(
+                        "Clear the white page most Connect IQ device images are drawn on",
+                    )
+                    .changed()
+                {
+                    // Images are prepared once when loaded, so they load again.
+                    self.device_images.clear();
+                }
+            });
         });
     }
 
@@ -683,7 +761,7 @@ impl DevicePreview {
                 &painter,
                 &mapping,
                 device.shape,
-                theme::canvas_color(ui),
+                self.canvas_color(ui),
             ),
         }
 
@@ -1006,7 +1084,8 @@ impl DevicePreview {
         self.device_images
             .entry(device.id.clone())
             .or_insert_with(|| {
-                load_png_texture(ui, &image.path, &device.id, TextureOptions::LINEAR).ok()
+                load_device_texture(ui, &image.path, &device.id, self.canvas.remove_device_white)
+                    .ok()
             })
             .clone()
     }
@@ -1049,6 +1128,26 @@ fn screen_colors(device_id: &str) -> (Color32, Color32) {
     } else {
         (Color32::BLACK, Color32::WHITE)
     }
+}
+
+/// Device artwork, optionally without the white page Garmin draws most devices on.
+fn load_device_texture(
+    ui: &Ui,
+    path: &Path,
+    name: &str,
+    remove_white: bool,
+) -> Result<TextureHandle, String> {
+    let mut pixmap = tiny_skia::Pixmap::load_png(path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let (width, height) = (pixmap.width() as usize, pixmap.height() as usize);
+
+    if remove_white {
+        device_art::clear_white_surround(pixmap.data_mut(), width, height);
+    }
+
+    let image = ColorImage::from_rgba_premultiplied([width, height], pixmap.data());
+
+    Ok(ui.ctx().load_texture(name, image, TextureOptions::LINEAR))
 }
 
 fn load_png_texture(
@@ -1111,7 +1210,8 @@ mod tests {
 
     #[test]
     fn switches_to_playdate_colours_and_back() {
-        let mut preview = DevicePreview::new(DeviceSource::GenericScreens);
+        let mut preview =
+            DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
         preview.reset_layers("12:34");
 
         preview.select_device(Device::PLAYDATE_ID.to_owned());
@@ -1127,7 +1227,8 @@ mod tests {
 
     #[test]
     fn picking_a_screen_picks_its_export_target() {
-        let mut preview = DevicePreview::new(DeviceSource::GenericScreens);
+        let mut preview =
+            DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
 
         preview.pick_device(Device::PLAYDATE_ID.to_owned());
         assert_eq!(preview.take_picked_target(), Some(ExportTarget::Playdate));
@@ -1142,7 +1243,8 @@ mod tests {
 
     #[test]
     fn opens_generic_watch_screens_as_themselves_not_as_custom() {
-        let mut preview = DevicePreview::new(DeviceSource::GenericScreens);
+        let mut preview =
+            DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
         let round = Device::generic(454, 454, ScreenShape::Round).reference_screen();
 
         preview.select_reference_screen(&round);
@@ -1152,7 +1254,8 @@ mod tests {
 
     #[test]
     fn opening_a_project_screen_leaves_the_target_alone() {
-        let mut preview = DevicePreview::new(DeviceSource::GenericScreens);
+        let mut preview =
+            DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
 
         preview.select_reference_screen(&Device::playdate().reference_screen());
 
@@ -1162,7 +1265,8 @@ mod tests {
 
     #[test]
     fn keeps_colours_the_user_picked_when_switching_screens() {
-        let mut preview = DevicePreview::new(DeviceSource::GenericScreens);
+        let mut preview =
+            DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
         preview.reset_layers("12:34");
         preview.background_color = Color32::DARK_BLUE;
         preview.layers[0].color = Color32::RED;
@@ -1190,8 +1294,17 @@ mod tests {
     }
 
     #[test]
+    fn canvas_follows_the_theme_and_cleans_device_art_by_default() {
+        let preview = DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
+
+        assert_eq!(preview.canvas_settings().color, None);
+        assert!(preview.canvas_settings().remove_device_white);
+    }
+
+    #[test]
     fn zooming_by_hand_stops_fitting_and_stays_in_range() {
-        let mut preview = DevicePreview::new(DeviceSource::GenericScreens);
+        let mut preview =
+            DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
 
         preview.zoom_in();
 

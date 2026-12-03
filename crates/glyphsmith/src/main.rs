@@ -1,5 +1,6 @@
 mod app;
 mod atlas;
+mod device_art;
 mod document;
 mod font_panel;
 mod font_picker;
@@ -40,10 +41,16 @@ fn main() -> eframe::Result {
                 .and_then(|storage| eframe::get_value(storage, app::DEVICE_SOURCE_KEY))
                 .unwrap_or_default();
 
+            let canvas = creation_context
+                .storage
+                .and_then(|storage| eframe::get_value(storage, app::CANVAS_KEY))
+                .unwrap_or_default();
+
             Ok(Box::new(StudioApp::new(
                 &creation_context.egui_ctx,
                 project_path,
                 device_source,
+                canvas,
             )))
         }),
     )
