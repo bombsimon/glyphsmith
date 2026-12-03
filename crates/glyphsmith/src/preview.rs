@@ -231,13 +231,13 @@ impl DevicePreview {
     }
 
     /// Selects the screen a project was designed for, or one of the same size and shape.
-    pub fn select_reference_screen(&mut self, reference: &ReferenceScreen) {
-        if self.is_always_offered(&reference.device) && reference.device != Device::CUSTOM_ID
-            || self.catalog.find(&reference.device).is_some()
-        {
+    ///
+    /// Returns whether the screen itself was found, rather than a custom one standing in.
+    pub fn select_reference_screen(&mut self, reference: &ReferenceScreen) -> bool {
+        if self.offers_screen(reference) {
             self.select_device(reference.device.clone());
 
-            return;
+            return true;
         }
 
         self.custom_screen = Device::custom(
@@ -246,6 +246,15 @@ impl DevicePreview {
             ScreenShape::from_sdk(&reference.shape),
         );
         self.select_device(Device::CUSTOM_ID.to_owned());
+
+        // A custom screen is always there, other ids name a device that may not be installed.
+        reference.device.is_empty() || reference.device == Device::CUSTOM_ID
+    }
+
+    /// Whether the screen a project was designed for is in the device list.
+    pub fn offers_screen(&self, reference: &ReferenceScreen) -> bool {
+        self.is_always_offered(&reference.device) && reference.device != Device::CUSTOM_ID
+            || self.catalog.find(&reference.device).is_some()
     }
 
     /// Switches to a screen the user chose, which also chooses what the font is exported for.
@@ -1247,9 +1256,29 @@ mod tests {
             DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
         let round = Device::generic(454, 454, ScreenShape::Round).reference_screen();
 
-        preview.select_reference_screen(&round);
-
+        assert!(preview.select_reference_screen(&round));
         assert_eq!(preview.device_id, "round-454x454");
+    }
+
+    #[test]
+    fn stands_in_for_devices_that_are_not_installed() {
+        let mut preview =
+            DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
+        let venu = ReferenceScreen {
+            device: "venu441mm".to_owned(),
+            shape: "round".to_owned(),
+            ..ReferenceScreen::of_size(390, 390)
+        };
+        let custom = ReferenceScreen {
+            device: Device::CUSTOM_ID.to_owned(),
+            ..venu.clone()
+        };
+
+        assert!(!preview.offers_screen(&venu));
+        assert!(!preview.select_reference_screen(&venu));
+        assert_eq!(preview.device_id, Device::CUSTOM_ID);
+        assert_eq!(preview.screen_side_for_test(), Some(390));
+        assert!(preview.select_reference_screen(&custom));
     }
 
     #[test]

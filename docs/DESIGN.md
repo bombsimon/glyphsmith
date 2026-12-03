@@ -76,7 +76,9 @@ them when saving.
   `custom` and `playdate` apart. Building for another screen scales the size,
   stroke, shadows, glyph nudges and kerning by the ratio of the shorter sides
   and rounds them, keeping strokes at least 1px. `size` stays the value at the
-  reference screen, so snowb shows it as designed.
+  reference screen, so snowb shows it as designed. The project opens on this
+  screen, and the studio's **Design for This Screen** moves it to the
+  previewed one.
 - `Project.target` (1000): `connect-iq`, `bmfont` or `playdate`. Empty means
   Connect IQ, so projects without one stay as snowb wrote them.
 

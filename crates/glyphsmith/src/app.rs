@@ -29,6 +29,7 @@ const PREVIEW_TEXT_LENGTH: usize = 8;
 
 enum Status {
     Info(String),
+    Warning(String),
     Error(String),
 }
 
@@ -118,12 +119,21 @@ impl StudioApp {
                 self.needs_rebuild = true;
                 self.glyph_panel = GlyphPanel::new();
 
-                if let Some(reference) = reference_screen(&self.document.project) {
-                    self.preview.select_reference_screen(&reference.clone());
+                let opened = format!("Opened {}", path.display());
+                self.status = Some(Status::Info(opened.clone()));
+
+                if let Some(reference) = reference_screen(&self.document.project).cloned()
+                    && !self.preview.select_reference_screen(&reference)
+                {
+                    self.status = Some(Status::Warning(format!(
+                        "{opened}. It was designed for {}, which isn't in the device list, \
+                         so a {}×{} screen stands in. Install it with the Connect IQ SDK \
+                         Manager or choose another device folder.",
+                        reference.device, reference.width, reference.height
+                    )));
                 }
 
                 self.reset_preview_text();
-                self.status = Some(Status::Info(format!("Opened {}", path.display())));
             }
             Err(error) => {
                 self.status = Some(Status::Error(format!(
@@ -351,11 +361,17 @@ impl StudioApp {
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| match self.inspector_tab {
-                InspectorTab::Font => self.font_panel.ui(
-                    ui,
-                    &mut self.document.project,
-                    self.preview.reference_screen().as_ref(),
-                ),
+                InspectorTab::Font => {
+                    let design_screen_installed = reference_screen(&self.document.project)
+                        .is_none_or(|reference| self.preview.offers_screen(reference));
+
+                    self.font_panel.ui(
+                        ui,
+                        &mut self.document.project,
+                        self.preview.reference_screen().as_ref(),
+                        design_screen_installed,
+                    )
+                }
                 InspectorTab::Glyph => {
                     self.glyph_panel
                         .inspector(ui, &mut self.document.project, self.built.as_ref())
@@ -394,6 +410,9 @@ impl StudioApp {
         match &self.status {
             Some(Status::Info(message)) => {
                 ui.colored_label(theme::secondary_text_color(ui), small(message));
+            }
+            Some(Status::Warning(message)) => {
+                ui.colored_label(ui.visuals().warn_fg_color, small(message));
             }
             Some(Status::Error(message)) => {
                 ui.colored_label(ui.visuals().error_fg_color, small(message));

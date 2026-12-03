@@ -97,8 +97,9 @@ gsmith build time.sbf --screen 400x240 --target playdate --output time
 ```
 
 In the studio, tick **Scale with screen** to set the size as a share of the
-screen. The project remembers the exact screen it was designed for, such as a
-particular watch or a custom size, and opens on it.
+screen. **Designed for** shows the screen the sizes are for, which the project
+opens on. To make another watch the default, preview on it, click **Design for
+This Screen** and save. Sizes are rescaled to it and rounded to whole pixels.
 
 ### Patching in an icon
 

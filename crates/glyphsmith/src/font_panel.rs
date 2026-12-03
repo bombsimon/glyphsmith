@@ -39,11 +39,14 @@ impl FontPanel {
     /// Shows the settings, returning whether anything changed.
     ///
     /// `screen` is the previewed screen, which sizes can follow.
+    /// `design_screen_installed` tells whether the screen the project was designed for is in
+    /// the device list.
     pub fn ui(
         &mut self,
         ui: &mut Ui,
         project: &mut Project,
         screen: Option<&ReferenceScreen>,
+        design_screen_installed: bool,
     ) -> bool {
         let mut changed = false;
 
@@ -54,7 +57,7 @@ impl FontPanel {
             changed |= self.font_files(ui, project);
         });
         theme::section(ui, "Size", |ui| {
-            changed |= Self::size(ui, project, screen);
+            changed |= Self::size(ui, project, screen, design_screen_installed);
         });
         theme::section(ui, "Included Characters", |ui| {
             changed |= Self::characters(ui, project);
@@ -69,8 +72,13 @@ impl FontPanel {
         changed
     }
 
-    fn size(ui: &mut Ui, project: &mut Project, screen: Option<&ReferenceScreen>) -> bool {
-        let mut changed = Self::screen_scaling(ui, project, screen);
+    fn size(
+        ui: &mut Ui,
+        project: &mut Project,
+        screen: Option<&ReferenceScreen>,
+        design_screen_installed: bool,
+    ) -> bool {
+        let mut changed = Self::screen_scaling(ui, project, screen, design_screen_installed);
         let style = project.style.get_or_insert_default();
         let font = style.font.get_or_insert_default();
 
@@ -168,6 +176,7 @@ impl FontPanel {
         ui: &mut Ui,
         project: &mut Project,
         screen: Option<&ReferenceScreen>,
+        design_screen_installed: bool,
     ) -> bool {
         let Some(screen) = screen else {
             return false;
@@ -186,14 +195,9 @@ impl FontPanel {
         });
 
         if !toggled {
-            if let Some(reference) = reference.filter(|reference| reference != screen) {
-                theme::caption(
-                    ui,
-                    format!("Pixel values are for {}.", describe_screen(&reference)),
-                );
-            }
-
-            return false;
+            return reference.is_some_and(|reference| {
+                Self::design_screen(ui, project, &reference, screen, design_screen_installed)
+            });
         }
 
         // Turning scaling off keeps what the current screen shows.
@@ -207,6 +211,52 @@ impl FontPanel {
         *project = updated;
 
         true
+    }
+
+    /// The screen the project is designed for and opens on, and a way to move it to the
+    /// previewed one.
+    fn design_screen(
+        ui: &mut Ui,
+        project: &mut Project,
+        reference: &ReferenceScreen,
+        screen: &ReferenceScreen,
+        installed: bool,
+    ) -> bool {
+        theme::property_row(ui, "Designed for", |ui| {
+            ui.add(egui::Label::new(describe_screen(reference)).truncate())
+                .on_hover_text("Pixel values are for this screen, and the project opens on it");
+        });
+
+        if !installed {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                egui::RichText::new(
+                    "⚠ This device isn't in the device list, so a screen of the same size \
+                     stands in. Install it with the Connect IQ SDK Manager or choose another \
+                     device folder.",
+                )
+                .small(),
+            );
+        }
+
+        if reference == screen {
+            return false;
+        }
+
+        let clicked = theme::property_row(ui, "", |ui| {
+            ui.button("Design for This Screen")
+                .on_hover_text(
+                    "Open the project on the screen you're previewing. Pixel values are \
+                     rescaled to it and rounded to whole pixels, then saved.",
+                )
+                .clicked()
+        });
+
+        if clicked {
+            *project = scale_for_screen(project, screen);
+        }
+
+        clicked
     }
 
     /// The font size in pixels, or as a share of the screen when it scales.
