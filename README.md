@@ -1,8 +1,22 @@
+<!-- markdownlint-disable MD033 MD041 -->
+<div align="center">
+
 # Glyphsmith
 
-Make bitmap fonts from any TrueType or OpenType font, and see them on the
-screen they're for before you build. Glyphsmith exports for Garmin Connect IQ,
-Playdate and game engines that read BMFont.
+**Pixel-perfect bitmap fonts for watches, handhelds and games.**
+
+[![CI][ci-badge]][ci]
+[![License: MIT][license-badge]][MIT]
+
+Turn any TrueType or OpenType font into a bitmap font and see it on the exact
+screen it's for before you build. Export for Garmin Connect IQ, Playdate, or
+any game engine that reads BMFont.
+
+![The Glyphsmith studio previewing a heart rate font on a Forerunner 965][screenshot]
+
+</div>
+
+## Features
 
 - **Studio app** (`glyphsmith`): pick a font, size, characters and stroke,
   and see the result on a watch from your Connect IQ SDK, a Playdate or a
@@ -188,6 +202,13 @@ cargo fmt --all
 
 See [DESIGN.md] for how it works and how it's structured.
 
+## Thanks
+
+A big thank you to [snowb-bmf]. Glyphsmith's project format is snowb-bmf's
+`.sbf` format, built on its protobuf schema, and its rendering follows
+snowb-bmf's so fonts come out the same in both tools. Without that groundwork
+there would be no shared format to build on.
+
 ## License
 
 Licensed under [MIT]. The `.sbf` schema in `crates/glyphsmith-core/proto`
@@ -198,11 +219,15 @@ The Playdate frame in `crates/glyphsmith/assets/playdate.png` is a screenshot
 of Panic's Playdate Simulator. It's Panic's artwork, used without permission,
 and will be removed if they ask.
 
+[ci]: https://github.com/bombsimon/glyphsmith/actions/workflows/ci.yml
+[ci-badge]: https://github.com/bombsimon/glyphsmith/actions/workflows/ci.yml/badge.svg
+[license-badge]: https://img.shields.io/badge/license-MIT-blue.svg
 [Connect IQ SDK Manager]: https://developer.garmin.com/connect-iq/sdk/
 [DESIGN.md]: docs/DESIGN.md
 [examples]: examples/README.md
 [MIT]: LICENSE
 [Rust toolchain]: https://rustup.rs/
 [SIL Open Font License]: https://openfontlicense.org/
+[screenshot]: docs/assets/studio.png
 [snowb-bmf]: https://snowb.org/
 [snowb-bmf repository]: https://github.com/SilenceLeo/snowb-bmf
