@@ -25,7 +25,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             r#"#[serde(with = "crate::sbf::readable::code_point_text")]"#,
         )
         .field_attribute("GlyphFont.page", skip_zero)
-        .field_attribute("Font.referenceScreen", skip_zero)
+        .field_attribute(
+            "Project.target",
+            r#"#[serde(skip_serializing_if = "::std::string::String::is_empty")]"#,
+        )
         .field_attribute("Metric.xAdvance", skip_zero)
         .field_attribute("Metric.xOffset", skip_zero)
         .field_attribute("Metric.yOffset", skip_zero)

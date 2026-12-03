@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use glyphsmith_core::bmfont::BitmapFontBuilder;
-use glyphsmith_core::sbf::{self, readable};
+use glyphsmith_core::sbf::{self, ReferenceScreen, readable};
 use glyphsmith_core::screen_scale::scale_for_screen;
 
 const OTHER_SCREENS: [u32; 3] = [260, 416, 454];
@@ -30,7 +30,8 @@ fn examples_build_without_warnings_on_every_screen() {
         let project = readable::read(&path).unwrap();
 
         for screen in OTHER_SCREENS {
-            let font = BitmapFontBuilder::new(&scale_for_screen(&project, screen))
+            let screen = ReferenceScreen::of_size(screen, screen);
+            let font = BitmapFontBuilder::new(&scale_for_screen(&project, &screen))
                 .build()
                 .unwrap();
 

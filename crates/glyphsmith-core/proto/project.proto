@@ -70,9 +70,22 @@ message Font {
 
   map<string, float> variationSettings = 5;
 
-  // The shorter screen side, in pixels, that `size` and other pixel values were chosen for.
-  // Builds for other screens scale them by the ratio. 0 means sizes are used as they are.
-  int32 referenceScreen = 1000;
+  // The screen `size` and other pixel values were chosen for. Builds for other screens scale
+  // them by the ratio of the shorter sides. Unset means sizes are used as they are.
+  ReferenceScreen referenceScreen = 1000;
+}
+
+// A screen a project was designed for.
+message ReferenceScreen {
+  // A Connect IQ device id, a generic screen such as "round-454x454", "custom" or "playdate".
+  string device = 1;
+
+  int32 width = 2;
+
+  int32 height = 3;
+
+  // "round", "semi-round", "semi-octagon" or "rectangle".
+  string shape = 4;
 }
 
 // Draws a glyph from another embedded font, e.g. an icon exported under `#`.
@@ -221,4 +234,7 @@ message Project {
   Ui ui = 9;
 
   Extensions extensions = 10;
+
+  // What the font is exported for: "connect-iq" (the default when empty), "bmfont" or "playdate".
+  string target = 1000;
 }

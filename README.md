@@ -1,22 +1,35 @@
 # Glyphsmith
 
-Make bitmap fonts for Garmin Connect IQ watch faces and apps, and see how they
-look on the actual device before you build.
+Make bitmap fonts from any TrueType or OpenType font, and see them on the
+screen they're for before you build. Glyphsmith exports for Garmin Connect IQ,
+Playdate and game engines that read BMFont.
 
 - **Studio app** (`glyphsmith`): pick a font, size, characters and stroke,
-  and see the result on any device from your Connect IQ SDK, with your own
-  text dragged into place.
+  and see the result on a watch from your Connect IQ SDK, a Playdate or a
+  screen of any size, with your own text dragged into place.
 - **Command line** (`gsmith`): regenerate fonts from saved settings, for example
-  after adding a character or for another size.
+  after adding a character or for another screen size.
 - **snowb-bmf compatible**: settings are stored as [snowb-bmf] `.sbf` files,
   so projects open in both tools. A readable TOML form is also available.
 - **Icons in the same font**: replace any character with a glyph from
   another font, such as a Font Awesome heart under `#`.
-
-Fonts are exported the way the Connect IQ compiler expects them: a BMFont
-text `.fnt` and a single PNG page with white glyphs on black.
+- **Every screen size**: sizes can follow the screen, so one project builds
+  matching fonts for each device.
 
 Try the [examples] to see it in action.
+
+## Targets
+
+| Target | Files | Page |
+| --- | --- | --- |
+| Garmin Connect IQ | `name.fnt`, `name.png` | White on opaque black |
+| BMFont | `name.fnt`, `name.png` | White on transparent |
+| Playdate | `name.fnt`, `name-table-W-H.png` | 1-bit black on transparent |
+
+Pick the target in the studio's font panel or with `--target connect-iq`,
+`--target bmfont` or `--target playdate`. Picking a screen in the preview sets
+it too: the Playdate to Playdate, a watch to Connect IQ and a custom size to
+BMFont. The target is saved with the project, so opening a project keeps it.
 
 ## Building
 
@@ -28,10 +41,6 @@ cargo build --release
 
 This builds `target/release/glyphsmith` and `target/release/gsmith`.
 
-The device preview uses the device definitions and images that the
-[Connect IQ SDK Manager] downloads. Without them, it offers plain round
-screens.
-
 ## Studio
 
 ```sh
@@ -39,15 +48,15 @@ glyphsmith                    # start with an empty project
 glyphsmith heart_rate.sbf     # open a project
 ```
 
-- **Font** (left): add installed fonts or font files, then set the size,
-  characters, line height, stroke and spacing. The first font is the main
-  font, the rest are fallbacks or icon sources.
-- **Preview** (middle): choose a device and drag text around its screen. Add
-  more lines with their own colour and alignment, and set a background colour
-  or image.
+- **Font** (left): choose the target, add installed fonts or font files, then
+  set the size, characters, line height, stroke and spacing. The first font is
+  the main font, the rest are fallbacks or icon sources.
+- **Preview** (middle): choose a screen and drag text around it. Add more
+  lines with their own colour and alignment, and set a background colour or
+  image. **Devices…** picks where watch screens come from.
 - **Glyphs** (right): the exported page. Pick a glyph to nudge its position
   and advance, or to draw it from another font.
-- **Export** writes the `.fnt` and `.png`. **Save** writes `.sbf`, or the
+- **Export** writes the target's files. **Save** writes `.sbf`, or the
   readable form when the file name ends in `.toml`.
 
 ## Command line
@@ -78,17 +87,18 @@ gsmith info heart_rate.sbf
 ### Several screen sizes
 
 Tell a project which screen its sizes were chosen for, and build it for any
-other screen. The font size, stroke and glyph nudges scale with the screen
-and are rounded to whole pixels:
+other screen. The font size, stroke and glyph nudges scale by the screens'
+shorter sides and are rounded to whole pixels:
 
 ```sh
 gsmith build time.sbf --reference-screen 454 --save-project time.sbf
 gsmith build time.sbf --screen 260 --output resources-round-260x260/time
-gsmith build time.sbf --screen 416 --output resources-round-416x416/time
+gsmith build time.sbf --screen 400x240 --target playdate --output time
 ```
 
 In the studio, tick **Scale with screen** to set the size as a share of the
-screen. The preview and the export then follow the selected device.
+screen. The project remembers the exact screen it was designed for, such as a
+particular watch or a custom size, and opens on it.
 
 ### Patching in an icon
 
@@ -113,7 +123,13 @@ y_offset = -1
 The studio does the same from the glyph panel with **Draw from another
 font**.
 
-## Using the font on the watch
+## Garmin Connect IQ
+
+The preview offers every device from your Connect IQ SDK, drawn with the
+device's own artwork. It reads the device definitions the
+[Connect IQ SDK Manager] downloads, or a folder you choose under
+**Devices…**. Plain round and square watch screens are offered too, with or
+without an SDK.
 
 Copy the `.fnt` and `.png` into your resources and declare the font with
 the characters it contains:
@@ -131,9 +147,35 @@ font is added with an id made from its file name, `heart_rate.fnt` becoming
 `HeartRate`. Pass `--font-id` to `gsmith build` to choose the id instead.
 Comments and formatting in the file are kept.
 
-Bitmap fonts have a single colour, set with `dc.setColor` when drawing. For
-a differently coloured outline, export a second font with a stroke and the
-same metrics and draw it underneath.
+Connect IQ bitmap fonts have a single colour, set with `dc.setColor` when
+drawing. For a differently coloured outline, export a second font with a
+stroke and the same metrics and draw it underneath.
+
+## Playdate
+
+Playdate fonts are 1-bit, so every pixel is either ink or empty. Build into
+your game's `source` folder and load the font by its name:
+
+```sh
+gsmith build time.sbf --target playdate --screen 400x240 \
+  --output source/fonts/time
+```
+
+```lua
+local time = playdate.graphics.font.new("fonts/time")
+time:drawText("12:34", 10, 10)
+```
+
+The `.fnt` lists each glyph with its width, and the table holds one glyph per
+cell, as described under Fonts in Inside Playdate. The preview offers the
+Playdate's 400×240 screen in its simulator frame, with the screen's light
+background and dark ink.
+
+## BMFont
+
+The BMFont target writes the AngelCode text format with white glyphs on a
+transparent page, which most engines can load and tint. Use it for anything
+that isn't a Garmin watch or a Playdate.
 
 ## Development
 
@@ -150,6 +192,10 @@ See [DESIGN.md] for how it works and how it's structured.
 Licensed under [MIT]. The `.sbf` schema in `crates/glyphsmith-core/proto`
 comes from the [snowb-bmf repository] under the MIT license. The test fixture
 embeds Comic Relief, licensed under the [SIL Open Font License].
+
+The Playdate frame in `crates/glyphsmith/assets/playdate.png` is a screenshot
+of Panic's Playdate Simulator. It's Panic's artwork, used without permission,
+and will be removed if they ask.
 
 [Connect IQ SDK Manager]: https://developer.garmin.com/connect-iq/sdk/
 [DESIGN.md]: docs/DESIGN.md

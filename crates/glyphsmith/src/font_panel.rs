@@ -5,8 +5,9 @@ use std::fs;
 use egui::{ComboBox, DragValue, Slider, Ui};
 use glyphsmith_core::font_file::extract_face;
 use glyphsmith_core::render::font_file_name;
-use glyphsmith_core::sbf::{Fill, Font, FontResource, Project};
+use glyphsmith_core::sbf::{Fill, Font, FontResource, Project, ReferenceScreen};
 use glyphsmith_core::screen_scale::{reference_screen, scale_for_screen};
+use glyphsmith_core::target::ExportTarget;
 
 use crate::font_picker::InstalledFontPicker;
 use crate::text_input::{color_from_css, color_to_css};
@@ -36,10 +37,16 @@ impl FontPanel {
     /// Shows the settings, returning whether anything changed.
     ///
     /// `screen` is the shorter side of the previewed screen, which sizes can follow.
-    pub fn ui(&mut self, ui: &mut Ui, project: &mut Project, screen: Option<u32>) -> bool {
+    pub fn ui(
+        &mut self,
+        ui: &mut Ui,
+        project: &mut Project,
+        screen: Option<&ReferenceScreen>,
+    ) -> bool {
         let mut changed = false;
 
         ui.heading("Font");
+        changed |= Self::target(ui, project);
         changed |= self.font_files(ui, project);
         ui.separator();
         changed |= Self::screen_scaling(ui, project, screen);
@@ -96,13 +103,53 @@ impl FontPanel {
         changed
     }
 
+    /// What the font is exported for, which sets its page format and colours.
+    fn target(ui: &mut Ui, project: &mut Project) -> bool {
+        let mut target = ExportTarget::of(project);
+        let mut changed = false;
+
+        ui.horizontal(|ui| {
+            ui.label("Export for");
+            ComboBox::from_id_salt("export-target")
+                .selected_text(target.label())
+                .show_ui(ui, |ui| {
+                    for option in ExportTarget::ALL {
+                        changed |= ui
+                            .selectable_value(&mut target, option, option.label())
+                            .on_hover_text(Self::target_description(option))
+                            .changed();
+                    }
+                });
+        });
+
+        if changed {
+            target.set_on(project);
+        }
+
+        changed
+    }
+
+    fn target_description(target: ExportTarget) -> &'static str {
+        match target {
+            ExportTarget::ConnectIq => {
+                "A .fnt and .png of white glyphs on black, and an existing fonts.xml is updated"
+            }
+            ExportTarget::Bmfont => "A .fnt and .png of white glyphs on transparent",
+            ExportTarget::Playdate => "A 1-bit .fnt and -table-W-H.png font for Playdate",
+        }
+    }
+
     /// Switches between fixed pixel sizes and sizes that follow the screen.
-    fn screen_scaling(ui: &mut Ui, project: &mut Project, screen: Option<u32>) -> bool {
+    fn screen_scaling(
+        ui: &mut Ui,
+        project: &mut Project,
+        screen: Option<&ReferenceScreen>,
+    ) -> bool {
         let Some(screen) = screen else {
             return false;
         };
 
-        let reference = reference_screen(project);
+        let reference = reference_screen(project).cloned();
         let mut scales = reference.is_some();
 
         if !ui
@@ -113,8 +160,11 @@ impl FontPanel {
             )
             .changed()
         {
-            if let Some(reference) = reference.filter(|reference| *reference != screen) {
-                ui.label(format!("Pixel values are for a {reference} px screen."));
+            if let Some(reference) = reference.filter(|reference| reference != screen) {
+                ui.label(format!(
+                    "Pixel values are for {}.",
+                    describe_screen(&reference)
+                ));
             }
 
             return false;
@@ -127,17 +177,20 @@ impl FontPanel {
             .get_or_insert_default()
             .font
             .get_or_insert_default()
-            .reference_screen = if scales { screen as i32 } else { 0 };
+            .reference_screen = scales.then(|| screen.clone());
         *project = updated;
 
         true
     }
 
     /// The font size in pixels, or as a share of the screen when it scales.
-    fn size_field(ui: &mut Ui, font: &mut Font, screen: Option<u32>) -> bool {
-        let reference = font.reference_screen;
+    fn size_field(ui: &mut Ui, font: &mut Font, screen: Option<&ReferenceScreen>) -> bool {
+        let reference = font
+            .reference_screen
+            .as_ref()
+            .map_or(0, ReferenceScreen::shorter_side);
 
-        if reference <= 0 {
+        if reference == 0 {
             return ui
                 .add(DragValue::new(&mut font.size).range(4..=400).suffix(" px"))
                 .changed();
@@ -159,7 +212,8 @@ impl FontPanel {
         }
 
         if let Some(screen) = screen {
-            let pixels = (font.size as f32 * screen as f32 / reference as f32).round();
+            let pixels =
+                (font.size as f32 * screen.shorter_side() as f32 / reference as f32).round();
             ui.label(format!("{pixels} px here"));
         }
 
@@ -373,5 +427,16 @@ impl FontPanel {
             line_join: "round".to_owned(),
             ..Default::default()
         }
+    }
+}
+
+/// Names a screen for people, like `fenix843mm, 416×416` or `a 454×454 screen`.
+fn describe_screen(screen: &ReferenceScreen) -> String {
+    let size = format!("{}×{}", screen.width, screen.height);
+
+    if screen.device.is_empty() {
+        format!("a {size} screen")
+    } else {
+        format!("{}, {size}", screen.device)
     }
 }

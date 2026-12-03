@@ -8,7 +8,9 @@ use egui::{
 use glyphsmith_core::bmfont::BitmapFontBuilder;
 use glyphsmith_core::device::DeviceSource;
 use glyphsmith_core::fonts_xml::Change;
-use glyphsmith_core::screen_scale::scale_for_screen;
+use glyphsmith_core::sbf::ReferenceScreen;
+use glyphsmith_core::screen_scale::{reference_screen, scale_for_screen};
+use glyphsmith_core::target::ExportTarget;
 
 use crate::atlas::BuiltFont;
 use crate::document::{Document, export_font};
@@ -36,7 +38,7 @@ pub struct StudioApp {
     build_error: Option<String>,
     needs_rebuild: bool,
     /// The screen the current font was built for, so a new device size rebuilds it.
-    built_for_screen: Option<u32>,
+    built_for_screen: Option<ReferenceScreen>,
     preview: DevicePreview,
     font_panel: FontPanel,
     glyph_panel: GlyphPanel,
@@ -85,6 +87,11 @@ impl StudioApp {
                 self.document = document;
                 self.needs_rebuild = true;
                 self.glyph_panel = GlyphPanel::new();
+
+                if let Some(reference) = reference_screen(&self.document.project) {
+                    self.preview.select_reference_screen(&reference.clone());
+                }
+
                 self.reset_preview_text();
                 self.status = Some(Status::Info(format!("Opened {}", path.display())));
             }
@@ -179,11 +186,13 @@ impl StudioApp {
                         Some((Change::Unchanged, _)) | None => String::new(),
                     };
 
-                    Status::Info(format!(
-                        "Exported {} and {}{fonts_xml}",
-                        export.fnt_path.display(),
-                        export.png_path.display()
-                    ))
+                    let written: Vec<String> = export
+                        .written
+                        .iter()
+                        .map(|path| path.display().to_string())
+                        .collect();
+
+                    Status::Info(format!("Exported {}{fonts_xml}", written.join(" and ")))
                 }
                 Err(error) => Status::Error(format!("Could not export: {error:#}")),
             },
@@ -192,8 +201,8 @@ impl StudioApp {
 
     fn rebuild(&mut self, ui: &Ui) {
         self.needs_rebuild = false;
-        self.built_for_screen = self.preview.screen_side();
-        let project = match self.built_for_screen {
+        self.built_for_screen = self.preview.reference_screen();
+        let project = match &self.built_for_screen {
             Some(screen) => scale_for_screen(&self.document.project, screen),
             None => self.document.project.clone(),
         };
@@ -320,7 +329,7 @@ impl eframe::App for StudioApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.handle_shortcuts(ui);
 
-        if self.needs_rebuild || self.preview.screen_side() != self.built_for_screen {
+        if self.needs_rebuild || self.preview.reference_screen() != self.built_for_screen {
             self.rebuild(ui);
         }
 
@@ -338,7 +347,7 @@ impl eframe::App for StudioApp {
                     project_changed |= self.font_panel.ui(
                         ui,
                         &mut self.document.project,
-                        self.preview.screen_side(),
+                        self.preview.reference_screen().as_ref(),
                     );
                 });
             });
@@ -376,6 +385,13 @@ impl eframe::App for StudioApp {
                 .id_salt("layers")
                 .show(ui, |ui| self.preview.layer_list(ui, self.built.as_ref()));
         });
+
+        if let Some(target) = self.preview.take_picked_target()
+            && ExportTarget::of(&self.document.project) != target
+        {
+            target.set_on(&mut self.document.project);
+            project_changed = true;
+        }
 
         if project_changed {
             self.document.has_unsaved_changes = true;

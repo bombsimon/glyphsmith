@@ -1,41 +1,45 @@
 # Design
 
-A cross-platform tool for making bitmap fonts for Garmin Connect IQ, with a
-GUI that previews text on a chosen device and a CLI that regenerates fonts
+Glyphsmith makes bitmap fonts for Garmin Connect IQ, Playdate and BMFont game
+engines. A GUI previews text on a chosen screen and a CLI regenerates fonts
 from saved settings.
 
 ## Decisions
 
-- **Own engine in Rust.** Rendering, packing and export live in `glyphsmith-core`
-  and are shared by the CLI and the GUI, so both always produce the same
-  output.
-- **egui** for the GUI (`glyphsmith`, binary `glyphsmith`).
+- **Own engine in Rust.** Rendering, packing and export live in
+  `glyphsmith-core` and are shared by the CLI and the GUI, so both always
+  produce the same output.
+- **egui** for the GUI.
 - **snowb-bmf `.sbf` is the settings format.** We read every released
   version (1.0.0 to 1.3.0) and write 1.3.0. Files we write decode identically
   with snowb's own protobuf code. A readable TOML form (`*.sbf.toml`) mirrors
   the project, with embedded fonts written as files next to it.
-- **The preview never runs the Connect IQ compiler or simulator.** It draws
-  the exported atlas onto the device screen, which is what the watch does
-  with a bitmap font.
+- **The preview never runs a compiler or simulator.** It draws the exported
+  page onto the screen, which is what the device does with a bitmap font.
+- **The export target is explicit.** It's saved with the project and never
+  inferred from a screen's size. Picking a screen in the studio sets it: the
+  Playdate to Playdate, watches to Connect IQ and a custom size to BMFont.
 
 ## Crates
 
 - `glyphsmith-core`
   - `sbf`: the format, legacy upgrades and the readable form
   - `render`, `pack`, `bmfont`: rasterising, packing and BMFont export
+  - `target`, `playdate`: export targets and the Playdate font format
   - `project`: defaults for new projects
   - `screen_scale`: scaling a project to other screen sizes
   - `fonts_xml`: declaring built fonts in a Connect IQ `fonts.xml`
-  - `device`: the Connect IQ SDK device catalog
+  - `device`: the Connect IQ SDK device catalog and generic screens
   - `font_file`, `installed_fonts`: system fonts and font collections
 - `glyphsmith-cli`: the `gsmith` binary with `convert`, `info` and `build`
-- `glyphsmith`: the `glyphsmith` binary with font settings, a device preview
+- `glyphsmith`: the `glyphsmith` app with font settings, a screen preview
   with draggable text, the page view and glyph patching
 
 ## The .sbf format
 
 A 16-byte header (`SnowBambooBMF` and three version bytes), then a protobuf
-`Project`. The schema is vendored in `crates/glyphsmith-core/proto/project.proto`.
+`Project`. The schema is vendored in
+`crates/glyphsmith-core/proto/project.proto`.
 
 Older versions mostly added fields, which decode as defaults. Three changes
 altered the wire encoding and are rewritten before decoding:
@@ -61,11 +65,15 @@ them when saving.
   the same font. The glyph's existing `adjustMetric` positions it, and it gets
   the same stroke as other glyphs. Removing or reordering fonts keeps sources
   pointing at the same font.
-- `Font.referenceScreen` (1000): the shorter screen side, in pixels, that the
-  size and other pixel values were chosen for. Building for another screen
-  scales the size, stroke, shadows, glyph nudges and kerning by the ratio and
-  rounds them, keeping strokes at least 1px. `size` stays the value at the
+- `Font.referenceScreen` (1000): the screen the size and other pixel values
+  were chosen for, as a device id, width, height and shape. The device id
+  tells a particular watch, a generic screen such as `round-454x454`,
+  `custom` and `playdate` apart. Building for another screen scales the size,
+  stroke, shadows, glyph nudges and kerning by the ratio of the shorter sides
+  and rounds them, keeping strokes at least 1px. `size` stays the value at the
   reference screen, so snowb shows it as designed.
+- `Project.target` (1000): `connect-iq`, `bmfont` or `playdate`. Empty means
+  Connect IQ, so projects without one stay as snowb wrote them.
 
 ## Fonts
 
@@ -74,9 +82,14 @@ from a collection (`.ttc`, common on macOS) is copied out with only its own
 tables, so projects stay self-contained and readable by snowb. Installed fonts
 are found with `fontdb` on macOS, Windows and Linux.
 
-## Garmin output
+Glyphs are drawn from their outlines and trimmed to the pixels they cover.
+Advances are measured unhinted and rounded up, like snowb. The line height is
+`round(size × lineHeight)` and the base is the rounded `hhea` ascender, as
+snowb exports them.
 
-What the Connect IQ compiler expects from a bitmap font:
+## Targets
+
+### Garmin Connect IQ
 
 - BMFont text `.fnt` with one PNG page, `chnl=15` and
   `alphaChnl=0 redChnl=4 greenChnl=4 blueChnl=4`.
@@ -86,22 +99,38 @@ What the Connect IQ compiler expects from a bitmap font:
   snowb's fill and stroke colours only set brightness. A differently coloured
   outline is a second font, rendered with the stroke and laid out with the
   first font's advances and line metrics, drawn underneath.
-- Advances are measured unhinted and rounded up, like snowb. The line height
-  is `round(size × lineHeight)` and the base is the rounded `hhea` ascender,
-  as snowb exports them.
-- Glyphs are trimmed to the pixels they cover. Padding is only needed for GPU
-  texture filtering, which the watch doesn't do, so 0 is fine.
+- Padding is only needed for GPU texture filtering, which the watch doesn't
+  do, so 0 is fine.
 - One reference resolution, scaled per `resources-round-<n>x<n>` folder with
-  `gsmith build --screen`. Strokes scale too but never drop below 1px.
+  `gsmith build --screen`.
 - A `fonts.xml` declares each font with `filter` set to its characters and
   `antialias="true"`. An existing `fonts.xml` next to a built font is
   streamed through `quick-xml`: the `<font>` in `<fonts>` with the same file,
   or else the same id, gets the new file and filter, otherwise a new `<font>`
   is added before `</fonts>`. Everything else is written back as it was read.
 
-## Devices
+### BMFont
 
-Read at runtime from the local Connect IQ SDK. On macOS that is:
+The same `.fnt` and page, but white glyphs on a transparent page with
+coverage in alpha, which is what game engines expect.
+
+### Playdate
+
+- Coverage is reduced to 1 bit: at least half covered becomes black ink, the
+  rest stays transparent.
+- `name.fnt` lists each glyph as `space`, `U+xxxx` for unprintable
+  characters, or itself, followed by its advance.
+- `name-table-W-H.png` holds one glyph per cell, 16 cells to a row, in the
+  `.fnt`'s order. A cell spans the widest advance or ink and the full line,
+  and each glyph sits at its offset from the pen position. Ink outside its
+  cell is clipped.
+- The format is described under Fonts in Inside Playdate, and the SDK's `pdc`
+  compiles these files into `.pft` fonts.
+
+## Screens
+
+Connect IQ devices are read at runtime from the local Connect IQ SDK, or a
+folder chosen in the studio. On macOS the SDK keeps them in:
 
 ```text
 ~/Library/Application Support/Garmin/ConnectIQ/Devices
@@ -110,5 +139,13 @@ Read at runtime from the local Connect IQ SDK. On macOS that is:
 `compiler.json` gives the resolution, display type and bits per pixel, and
 `simulator.json` the screen shape and its position inside the device image.
 The device image's screen is transparent, so the preview draws text first and
-the device on top. Device images are Garmin's and are never bundled. Without
-an SDK the preview offers plain round screens.
+the device on top. Device images are Garmin's and are never bundled.
+
+Generic round and square screens are always offered ahead of the SDK's
+devices, so a project designed for one opens on it with or without an SDK. A
+custom size and the Playdate's 400×240 screen are always offered too.
+
+The Playdate SDK has no artwork, so its frame is a bundled simulator
+screenshot at twice the screen's resolution, with the screen cleared.
+Selecting it switches colours still at the defaults to the Playdate's light
+screen and dark ink.

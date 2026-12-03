@@ -3,11 +3,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use glyphsmith_core::bmfont::BitmapFontBuilder;
+use glyphsmith_core::bmfont::{BitmapFont, BitmapFontBuilder};
 use glyphsmith_core::fonts_xml::{self, Change, FontDeclaration};
 use glyphsmith_core::project::new_project;
-use glyphsmith_core::sbf::{self, Project, readable};
+use glyphsmith_core::sbf::{self, Project, ReferenceScreen, readable};
 use glyphsmith_core::screen_scale::{reference_screen, scale_for_screen};
+use glyphsmith_core::target::ExportTarget;
 
 /// Build bitmap fonts for Garmin devices from snowb-bmf projects.
 #[derive(Parser)]
@@ -24,7 +25,7 @@ enum Command {
     /// Print a summary of a project.
     Info { project: PathBuf },
     /// Render a bitmap font to `<output>.fnt` and `<output>.png`.
-    Build(BuildArguments),
+    Build(Box<BuildArguments>),
 }
 
 #[derive(Args)]
@@ -49,30 +50,63 @@ struct BuildArguments {
     /// Also save the settings used as a project, `.sbf` or `.toml`.
     #[arg(long)]
     save_project: Option<PathBuf>,
-    /// The shorter screen side, in pixels, the font size and stroke were chosen for.
-    #[arg(long)]
-    reference_screen: Option<u32>,
-    /// Build for a screen whose shorter side is this many pixels, scaling from the
-    /// reference screen.
-    #[arg(long)]
-    screen: Option<u32>,
+    /// The screen the font size and stroke were chosen for, like `454` or `400x240`.
+    #[arg(long, value_parser = parse_screen)]
+    reference_screen: Option<ReferenceScreen>,
+    /// Build for another screen, like `260` or `400x240`, scaling from the reference screen.
+    #[arg(long, value_parser = parse_screen)]
+    screen: Option<ReferenceScreen>,
     /// The resource id for a new entry in an existing `fonts.xml` next to the output.
     /// Defaults to the output name in PascalCase.
     #[arg(long)]
     font_id: Option<String>,
+    /// What the font is for: `connect-iq` (white on black and `fonts.xml`), `bmfont` (white
+    /// on transparent, for game engines) or `playdate` (a 1-bit Playdate font table).
+    #[arg(long, value_parser = parse_target)]
+    target: Option<ExportTarget>,
+}
+
+/// Reads a screen size given as one side, `454`, or as width and height, `400x240`.
+fn parse_screen(size: &str) -> Result<ReferenceScreen, String> {
+    let (width, height) = size.split_once(['x', '×']).unwrap_or((size, size));
+    let side = |value: &str| {
+        value
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|value| *value > 0)
+            .ok_or_else(|| format!("{size:?} is not a screen size like 454 or 400x240"))
+    };
+
+    Ok(ReferenceScreen::of_size(side(width)?, side(height)?))
+}
+
+fn parse_target(name: &str) -> Result<ExportTarget, String> {
+    ExportTarget::parse(name).ok_or_else(|| {
+        let names: Vec<&str> = ExportTarget::ALL
+            .iter()
+            .map(|target| target.name())
+            .collect();
+
+        format!("expected one of {}", names.join(", "))
+    })
 }
 
 impl BuildArguments {
     fn project(&self) -> Result<Project> {
         let mut project = self.project_with_overrides()?;
 
-        if let Some(screen) = self.reference_screen {
+        if let Some(screen) = &self.reference_screen {
             project
                 .style
                 .get_or_insert_default()
                 .font
                 .get_or_insert_default()
-                .reference_screen = screen as i32;
+                .reference_screen = Some(screen.clone());
+        }
+
+        if let Some(target) = self.target {
+            target.set_on(&mut project);
         }
 
         Ok(project)
@@ -156,10 +190,10 @@ impl BuildArguments {
     fn run(&self) -> Result<()> {
         let project = self.project()?;
         let stem = self.output_stem()?;
-        let built_project = match self.screen {
-            Some(screen) if reference_screen(&project).is_none() => {
+        let built_project = match &self.screen {
+            Some(_) if reference_screen(&project).is_none() => {
                 bail!(
-                    "--screen {screen} needs to know which screen the sizes are for, \
+                    "--screen needs to know which screen the sizes are for, \
                      pass --reference-screen"
                 )
             }
@@ -174,21 +208,43 @@ impl BuildArguments {
         }
 
         let folder = self.output_folder();
-        let fnt_path = folder.join(format!("{stem}.fnt"));
-        let png_path = folder.join(&files.page_file_name);
-        fs::write(&fnt_path, &files.fnt)?;
-        fs::write(&png_path, &files.png)?;
-        println!("wrote {}", fnt_path.display());
-        println!("wrote {}", png_path.display());
 
+        for file in files {
+            let path = folder.join(&file.name);
+            fs::write(&path, &file.contents)
+                .with_context(|| format!("writing {}", path.display()))?;
+            println!("wrote {}", path.display());
+        }
+
+        if font.target == ExportTarget::ConnectIq {
+            self.update_fonts_xml(&folder, &stem, &project, &font)?;
+        }
+
+        if let Some(path) = &self.save_project {
+            for written in ProjectFormat::from_path(path)?.write(&project, path)? {
+                println!("wrote {}", written.display());
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Declares the font in a `fonts.xml` already in the output folder.
+    fn update_fonts_xml(
+        &self,
+        folder: &Path,
+        stem: &str,
+        project: &Project,
+        font: &BitmapFont,
+    ) -> Result<()> {
         let mut declaration =
-            FontDeclaration::for_built_font(&format!("{stem}.fnt"), &project.text, &font);
+            FontDeclaration::for_built_font(&format!("{stem}.fnt"), &project.text, font);
 
         if let Some(id) = &self.font_id {
             declaration.id.clone_from(id);
         }
 
-        match fonts_xml::update_in_folder(&folder, &declaration)? {
+        match fonts_xml::update_in_folder(folder, &declaration)? {
             Some(Change::Updated) => println!(
                 "updated {} in {}",
                 declaration.filename,
@@ -196,12 +252,6 @@ impl BuildArguments {
             ),
             Some(Change::Added) => println!("added {} to {}", declaration.id, fonts_xml::FILE_NAME),
             Some(Change::Unchanged) | None => {}
-        }
-
-        if let Some(path) = &self.save_project {
-            for written in ProjectFormat::from_path(path)?.write(&project, path)? {
-                println!("wrote {}", written.display());
-            }
         }
 
         Ok(())
@@ -315,6 +365,20 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_square_and_wide_screens() {
+        assert_eq!(
+            parse_screen("454").unwrap(),
+            ReferenceScreen::of_size(454, 454)
+        );
+        assert_eq!(
+            parse_screen("400x240").unwrap(),
+            ReferenceScreen::of_size(400, 240)
+        );
+        assert!(parse_screen("0").is_err());
+        assert!(parse_screen("wide").is_err());
+    }
 
     #[test]
     fn parses_character_ranges() {

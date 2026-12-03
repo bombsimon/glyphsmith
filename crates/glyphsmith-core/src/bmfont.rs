@@ -11,10 +11,12 @@ use ttf_parser::Face;
 
 use crate::color::parse_css_color;
 use crate::pack::ShelfPacker;
+use crate::playdate;
 use crate::render::{
     GlyphRenderer, GlyphStyle, RenderedGlyph, StrokeMode, StrokeStyle, VerticalMetrics, face_name,
 };
 use crate::sbf::{Fill, Metric, Project};
+use crate::target::{ExportTarget, ONE_BIT_THRESHOLD};
 
 /// snowb's fill type for a single colour, the others being gradients and patterns.
 const SOLID_FILL: i32 = 0;
@@ -77,14 +79,14 @@ pub struct BitmapFont {
     pub glyphs: Vec<BitmapGlyph>,
     /// Settings that were approximated or characters that were skipped.
     pub warnings: Vec<String>,
+    pub target: ExportTarget,
 }
 
-/// The `.fnt` text and the PNG page it refers to.
+/// A file of an exported font, to be written next to the others.
 #[derive(Debug)]
-pub struct FontFiles {
-    pub fnt: String,
-    pub png: Vec<u8>,
-    pub page_file_name: String,
+pub struct OutputFile {
+    pub name: String,
+    pub contents: Vec<u8>,
 }
 
 impl BitmapFont {
@@ -133,14 +135,24 @@ impl BitmapFont {
         text.lines().count().max(1) as i32 * self.line_height
     }
 
-    pub fn files(&self, file_stem: &str) -> Result<FontFiles, BuildError> {
+    /// The font's files for its target, named after `file_stem`. The `.fnt` comes first.
+    pub fn files(&self, file_stem: &str) -> Result<Vec<OutputFile>, BuildError> {
+        if self.target == ExportTarget::Playdate {
+            return playdate::files(self, file_stem);
+        }
+
         let page_file_name = format!("{file_stem}.png");
 
-        Ok(FontFiles {
-            fnt: self.fnt_text(&page_file_name),
-            png: self.png()?,
-            page_file_name,
-        })
+        Ok(vec![
+            OutputFile {
+                name: format!("{file_stem}.fnt"),
+                contents: self.fnt_text(&page_file_name).into_bytes(),
+            },
+            OutputFile {
+                name: page_file_name,
+                contents: self.png()?,
+            },
+        ])
     }
 
     pub fn fnt_text(&self, page_file_name: &str) -> String {
@@ -185,17 +197,22 @@ impl BitmapFont {
         text
     }
 
-    /// The page as an opaque grayscale PNG.
+    /// The BMFont page as a PNG: white on opaque black for Connect IQ, otherwise white on
+    /// transparent.
     pub fn png(&self) -> Result<Vec<u8>, BuildError> {
         let mut pixmap =
             Pixmap::new(self.page.width, self.page.height).expect("page dimensions are at least 1");
+        let opaque = self.target == ExportTarget::ConnectIq;
 
         for (pixel, value) in pixmap
             .data_mut()
             .chunks_exact_mut(4)
             .zip(&self.page.brightness)
         {
-            pixel.copy_from_slice(&[*value, *value, *value, 255]);
+            // Pixmaps hold premultiplied colour, so white at a given alpha is that alpha in every
+            // channel.
+            let alpha = if opaque { 255 } else { *value };
+            pixel.copy_from_slice(&[*value, *value, *value, alpha]);
         }
 
         pixmap
@@ -227,6 +244,7 @@ impl<'a> BitmapFontBuilder<'a> {
         let style = self.project.style.clone().unwrap_or_default();
         let font = style.font.clone().unwrap_or_default();
         let layout = self.project.layout.unwrap_or_default();
+        let target = ExportTarget::of(self.project);
 
         if font.fonts.is_empty() {
             return Err(BuildError::NoFont);
@@ -320,9 +338,10 @@ impl<'a> BitmapFontBuilder<'a> {
             spacing: layout.spacing,
             line_height,
             base: (metrics.ascender.round() as i32).clamp(0, line_height.max(0)),
-            page: Self::page(&entries, padding, atlas.width, atlas.height),
+            page: Self::page(&entries, padding, atlas.width, atlas.height, target),
             glyphs,
             warnings,
+            target,
         })
     }
 
@@ -409,7 +428,13 @@ impl<'a> BitmapFontBuilder<'a> {
         })
     }
 
-    fn page(entries: &[CharEntry], padding: u32, width: u32, height: u32) -> Page {
+    fn page(
+        entries: &[CharEntry],
+        padding: u32,
+        width: u32,
+        height: u32,
+        target: ExportTarget,
+    ) -> Page {
         let mut brightness = vec![0; (width * height) as usize];
 
         for entry in entries.iter().filter(|entry| !entry.glyph.is_empty()) {
@@ -417,9 +442,15 @@ impl<'a> BitmapFontBuilder<'a> {
 
             for row in 0..glyph.height {
                 let source = (row * glyph.width) as usize;
-                let target = ((entry.y + padding + row) * width + entry.x + padding) as usize;
-                brightness[target..target + glyph.width as usize]
+                let destination = ((entry.y + padding + row) * width + entry.x + padding) as usize;
+                brightness[destination..destination + glyph.width as usize]
                     .copy_from_slice(&glyph.coverage[source..source + glyph.width as usize]);
+            }
+        }
+
+        if target.is_one_bit() {
+            for value in &mut brightness {
+                *value = if *value >= ONE_BIT_THRESHOLD { 255 } else { 0 };
             }
         }
 
@@ -452,11 +483,19 @@ mod tests {
             .collect()
     }
 
-    fn build(project: &Project) -> (BitmapFont, FontFiles) {
-        let font = BitmapFontBuilder::new(project).build().unwrap();
-        let files = font.files("comic").unwrap();
+    /// The built font with its `.fnt` text and page, as exported for Connect IQ.
+    struct Built {
+        fnt: String,
+        png: Vec<u8>,
+    }
 
-        (font, files)
+    fn build(project: &Project) -> (BitmapFont, Built) {
+        let font = BitmapFontBuilder::new(project).build().unwrap();
+        let mut files = font.files("comic").unwrap().into_iter();
+        let fnt = String::from_utf8(files.next().unwrap().contents).unwrap();
+        let png = files.next().unwrap().contents;
+
+        (font, Built { fnt, png })
     }
 
     #[test]
@@ -545,6 +584,41 @@ mod tests {
 
         assert_eq!(font.warnings.len(), 1);
         assert_eq!(char_lines(&files.fnt).len(), 11);
+    }
+
+    #[test]
+    fn writes_transparent_pages_for_game_engines() {
+        let mut project = sbf::decode(SAMPLE).unwrap();
+        ExportTarget::Bmfont.set_on(&mut project);
+
+        let (font, built) = build(&project);
+        let page = Pixmap::decode_png(&built.png).unwrap();
+
+        assert_eq!(font.target, ExportTarget::Bmfont);
+        assert!(page.pixels().iter().any(|pixel| pixel.alpha() == 0));
+        assert!(page.pixels().iter().all(|pixel| {
+            let color = pixel.demultiply();
+
+            color.alpha() == 0 || (color.red(), color.green(), color.blue()) == (255, 255, 255)
+        }));
+    }
+
+    #[test]
+    fn reduces_playdate_fonts_to_one_bit() {
+        let mut project = sbf::decode(SAMPLE).unwrap();
+        ExportTarget::Playdate.set_on(&mut project);
+
+        let font = BitmapFontBuilder::new(&project).build().unwrap();
+        let files = font.files("time").unwrap();
+
+        assert!(
+            font.page
+                .brightness
+                .iter()
+                .all(|value| matches!(value, 0 | 255))
+        );
+        assert_eq!(files[0].name, "time.fnt");
+        assert!(files[1].name.starts_with("time-table-"));
     }
 
     #[test]

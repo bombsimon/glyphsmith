@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::sbf::ReferenceScreen;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScreenShape {
     Round,
@@ -17,12 +19,22 @@ pub enum ScreenShape {
 }
 
 impl ScreenShape {
-    fn from_sdk(name: &str) -> Self {
+    /// Reads a shape as the Connect IQ SDK names it, treating unknown shapes as rectangles.
+    pub fn from_sdk(name: &str) -> Self {
         match name {
             "round" => Self::Round,
             "semi-round" => Self::SemiRound,
             "semi-octagon" => Self::SemiOctagon,
             _ => Self::Rectangle,
+        }
+    }
+
+    pub fn sdk_name(self) -> &'static str {
+        match self {
+            Self::Round => "round",
+            Self::SemiRound => "semi-round",
+            Self::SemiOctagon => "semi-octagon",
+            Self::Rectangle => "rectangle",
         }
     }
 }
@@ -141,6 +153,30 @@ impl Device {
         }
     }
 
+    /// The id of the Playdate's screen.
+    pub const PLAYDATE_ID: &str = "playdate";
+
+    /// The Playdate's 400×240 1-bit screen.
+    /// See "Playdate specifications" in Inside Playdate.
+    pub fn playdate() -> Self {
+        Self {
+            id: Self::PLAYDATE_ID.to_owned(),
+            display_name: "Playdate 400×240".to_owned(),
+            bits_per_pixel: 1,
+            ..Self::generic(400, 240, ScreenShape::Rectangle)
+        }
+    }
+
+    /// Describes this screen as the one a project is designed for.
+    pub fn reference_screen(&self) -> ReferenceScreen {
+        ReferenceScreen {
+            device: self.id.clone(),
+            width: self.width as i32,
+            height: self.height as i32,
+            shape: self.shape.sdk_name().to_owned(),
+        }
+    }
+
     /// A screen of any size, for fonts that aren't for a particular watch.
     pub fn custom(width: u32, height: u32, shape: ScreenShape) -> Self {
         Self {
@@ -223,18 +259,27 @@ impl DeviceCatalog {
         Self { devices }
     }
 
-    /// The devices of a source, or generic screens when it has none.
+    /// The devices of a source, after the generic screens.
+    ///
+    /// Generic screens are always included first, so a project designed for one opens on it
+    /// with or without an SDK.
     pub fn from_source(source: &DeviceSource) -> Self {
-        let catalog = source
+        let sdk_devices = source
             .devices_folder()
-            .map(|folder| Self::load(&folder))
+            .map(|folder| Self::load(&folder).devices)
             .unwrap_or_default();
-
-        if catalog.devices.is_empty() {
-            return Self::generic();
-        }
+        let mut catalog = Self::generic();
+        catalog.devices.extend(sdk_devices);
 
         catalog
+    }
+
+    /// How many devices come from an SDK rather than being generic screens.
+    pub fn sdk_device_count(&self) -> usize {
+        self.devices
+            .iter()
+            .filter(|device| !device.display_type.is_empty())
+            .count()
     }
 
     /// Whether these are generic screens rather than devices from an SDK.
@@ -343,7 +388,24 @@ mod tests {
 
             assert!(catalog.find("fenix843mm").is_some());
             assert!(!catalog.is_generic());
+            assert_eq!(catalog.sdk_device_count(), 1);
         }
+    }
+
+    #[test]
+    fn offers_generic_screens_alongside_sdk_devices() {
+        let connect_iq = tempfile::tempdir().unwrap();
+        device_folder(connect_iq.path(), "fenix843mm", true);
+
+        let catalog =
+            DeviceCatalog::from_source(&DeviceSource::Folder(connect_iq.path().to_path_buf()));
+
+        assert!(catalog.find("round-454x454").is_some());
+        assert!(catalog.find("square-260x260").is_some());
+        assert_eq!(
+            catalog.devices.len(),
+            DeviceCatalog::generic().devices.len() + 1
+        );
     }
 
     #[test]
@@ -356,6 +418,18 @@ mod tests {
         ] {
             assert!(DeviceCatalog::from_source(&source).is_generic());
         }
+    }
+
+    #[test]
+    fn describes_itself_as_a_reference_screen() {
+        let reference = Device::playdate().reference_screen();
+
+        assert_eq!(reference.device, Device::PLAYDATE_ID);
+        assert_eq!((reference.width, reference.height), (400, 240));
+        assert_eq!(
+            ScreenShape::from_sdk(&reference.shape),
+            ScreenShape::Rectangle
+        );
     }
 
     #[test]

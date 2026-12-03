@@ -9,6 +9,8 @@ use egui::{
 };
 use glyphsmith_core::bmfont::BitmapFont;
 use glyphsmith_core::device::{Device, DeviceCatalog, DeviceSource, ScreenShape};
+use glyphsmith_core::sbf::ReferenceScreen;
+use glyphsmith_core::target::ExportTarget;
 
 use crate::atlas::BuiltFont;
 use crate::text_input::matches_search;
@@ -24,6 +26,15 @@ const PREFERRED_GENERIC_SCREEN: &str = "round-454x454";
 /// Enough segments for the round mask's edge to look smooth at any zoom.
 const ROUND_MASK_SEGMENTS: usize = 256;
 const MAX_CUSTOM_SIDE: u32 = 2000;
+/// A screenshot of the Playdate simulator with its screen cleared, by Panic Inc.
+const PLAYDATE_ART: &[u8] = include_bytes!("../assets/playdate.png");
+/// The screenshot is at twice the Playdate's resolution.
+const PLAYDATE_ART_SCALE: f32 = 2.0;
+/// Where the 400×240 screen starts in the frame, in screen pixels.
+const PLAYDATE_SCREEN_OFFSET: Vec2 = vec2(74.0, 56.0);
+/// The light reflective screen and dark ink of a Playdate, as its simulator shows them.
+const PLAYDATE_SCREEN_COLOR: Color32 = Color32::from_rgb(0xD6, 0xD3, 0xCB);
+const PLAYDATE_INK_COLOR: Color32 = Color32::from_rgb(0x31, 0x2E, 0x28);
 const SELECTION_COLOR: Color32 = Color32::from_rgb(240, 190, 60);
 
 /// Horizontal alignment, matching `Graphics.TEXT_JUSTIFY_*` on the watch.
@@ -107,6 +118,7 @@ pub struct DevicePreview {
     device_id: String,
     /// The screen used when "Custom size" is picked.
     custom_screen: Device,
+    playdate_screen: Device,
     /// Loaded device artwork, `None` when it could not be read.
     device_images: HashMap<String, Option<TextureHandle>>,
     pub background_color: Color32,
@@ -121,6 +133,8 @@ pub struct DevicePreview {
     /// Follows the available space instead of a zoom picked by the user.
     fit_to_view: bool,
     pub error: Option<String>,
+    /// The export target for a screen the user just picked, for the app to apply.
+    picked_target: Option<ExportTarget>,
 }
 
 /// The device artwork, or a bare screen, and where the screen sits inside it.
@@ -147,6 +161,7 @@ impl DevicePreview {
             catalog,
             device_id,
             custom_screen: Device::custom(454, 454, ScreenShape::Round),
+            playdate_screen: Device::playdate(),
             device_images: HashMap::new(),
             background_color: Color32::BLACK,
             background_image: None,
@@ -158,6 +173,7 @@ impl DevicePreview {
             zoom: 1.0,
             fit_to_view: true,
             error: None,
+            picked_target: None,
         }
     }
 
@@ -171,11 +187,67 @@ impl DevicePreview {
     }
 
     fn device(&self) -> Option<&Device> {
-        if self.device_id == Device::CUSTOM_ID {
-            return Some(&self.custom_screen);
+        match self.device_id.as_str() {
+            Device::CUSTOM_ID => Some(&self.custom_screen),
+            Device::PLAYDATE_ID => Some(&self.playdate_screen),
+            id => self.catalog.find(id),
+        }
+    }
+
+    /// Screens offered whatever the device source, ahead of its devices.
+    fn always_offered(&self) -> [&Device; 2] {
+        [&self.custom_screen, &self.playdate_screen]
+    }
+
+    fn is_always_offered(&self, id: &str) -> bool {
+        id == Device::CUSTOM_ID || id == Device::PLAYDATE_ID
+    }
+
+    /// Selects the screen a project was designed for, or one of the same size and shape.
+    pub fn select_reference_screen(&mut self, reference: &ReferenceScreen) {
+        if self.is_always_offered(&reference.device) && reference.device != Device::CUSTOM_ID
+            || self.catalog.find(&reference.device).is_some()
+        {
+            self.select_device(reference.device.clone());
+
+            return;
         }
 
-        self.catalog.find(&self.device_id)
+        self.custom_screen = Device::custom(
+            reference.width.max(1) as u32,
+            reference.height.max(1) as u32,
+            ScreenShape::from_sdk(&reference.shape),
+        );
+        self.select_device(Device::CUSTOM_ID.to_owned());
+    }
+
+    /// Switches to a screen the user chose, which also chooses what the font is exported for.
+    fn pick_device(&mut self, id: String) {
+        self.picked_target = Some(target_for_screen(&id));
+        self.select_device(id);
+    }
+
+    /// The export target for the screen the user last picked, if it implies one.
+    pub fn take_picked_target(&mut self) -> Option<ExportTarget> {
+        self.picked_target.take()
+    }
+
+    /// Switches screen, moving colours still at the old screen's defaults to the new one's.
+    fn select_device(&mut self, id: String) {
+        let (old_background, old_ink) = screen_colors(&self.device_id);
+        let (background, ink) = screen_colors(&id);
+
+        if self.background_color == old_background {
+            self.background_color = background;
+        }
+
+        for layer in &mut self.layers {
+            if layer.color == old_ink {
+                layer.color = ink;
+            }
+        }
+
+        self.device_id = id;
     }
 
     pub fn source(&self) -> &DeviceSource {
@@ -188,8 +260,9 @@ impl DevicePreview {
         self.source = source;
         self.device_images.clear();
 
-        if self.device_id != Device::CUSTOM_ID && self.catalog.find(&self.device_id).is_none() {
-            self.device_id = Self::default_device_id(&self.catalog);
+        if !self.is_always_offered(&self.device_id) && self.catalog.find(&self.device_id).is_none()
+        {
+            self.select_device(Self::default_device_id(&self.catalog));
         }
 
         self.error = match (&self.source, self.catalog.is_generic()) {
@@ -201,9 +274,9 @@ impl DevicePreview {
         };
     }
 
-    /// The shorter side of the selected device's screen, which scaled fonts are built for.
-    pub fn screen_side(&self) -> Option<u32> {
-        self.device().map(|device| device.width.min(device.height))
+    /// The selected screen, which fonts that scale with the screen are built for.
+    pub fn reference_screen(&self) -> Option<ReferenceScreen> {
+        self.device().map(Device::reference_screen)
     }
 
     /// Replaces the layers with one centred line of `text`.
@@ -215,7 +288,7 @@ impl DevicePreview {
             text: text.to_owned(),
             x: width as i32 / 2,
             y: height as i32 / 2,
-            color: Color32::WHITE,
+            color: screen_colors(&self.device_id).1,
             justify: Justify::Center,
             vertical_center: true,
         }];
@@ -293,7 +366,9 @@ impl DevicePreview {
             search.request_focus();
         }
 
-        let matches: Vec<(String, String)> = std::iter::once(&self.custom_screen)
+        let matches: Vec<(String, String)> = self
+            .always_offered()
+            .into_iter()
             .chain(&self.catalog.devices)
             .map(|device| (device.id.clone(), Self::device_label(device)))
             .filter(|(id, label)| matches_search(&format!("{label} {id}"), &self.device_search))
@@ -302,7 +377,7 @@ impl DevicePreview {
             search.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
 
         if enter_pressed && let Some((id, _)) = matches.first() {
-            self.device_id = id.clone();
+            self.pick_device(id.clone());
             ui.close();
 
             return;
@@ -314,7 +389,7 @@ impl DevicePreview {
 
         for (id, label) in matches {
             if ui.selectable_label(self.device_id == id, label).clicked() {
-                self.device_id = id;
+                self.pick_device(id);
                 ui.close();
             }
         }
@@ -399,7 +474,7 @@ impl DevicePreview {
             .map(|folder| folder.display().to_string())
             .unwrap_or_default();
 
-        format!("{} devices from {folder}", self.catalog.devices.len())
+        format!("{} devices from {folder}", self.catalog.sdk_device_count())
     }
 
     fn custom_screen_size(&mut self, ui: &mut Ui) {
@@ -430,6 +505,16 @@ impl DevicePreview {
     }
 
     fn art_layout(&mut self, ui: &Ui, device: &Device) -> ArtLayout {
+        if device.id == Device::PLAYDATE_ID {
+            let texture = self.playdate_art(ui);
+
+            return ArtLayout {
+                size: texture.resolution_vec2() / PLAYDATE_ART_SCALE,
+                screen_offset: PLAYDATE_SCREEN_OFFSET,
+                texture: Some(texture),
+            };
+        }
+
         let texture = self.device_image(ui, device);
         let screen_size = vec2(device.width as f32, device.height as f32);
         let (size, screen_offset) = match (&texture, &device.image) {
@@ -708,6 +793,7 @@ impl DevicePreview {
 
         if add_clicked {
             let template = self.layers.last().cloned();
+            let ink = screen_colors(&self.device_id).1;
             let (width, height) = self
                 .device()
                 .map_or((454, 454), |device| (device.width, device.height));
@@ -718,7 +804,7 @@ impl DevicePreview {
                     text: "123".to_owned(),
                     x: 0,
                     y: 0,
-                    color: Color32::WHITE,
+                    color: ink,
                     justify: Justify::Center,
                     vertical_center: true,
                 })
@@ -742,6 +828,28 @@ impl DevicePreview {
         for layer in self.layers.get_mut(indices).into_iter().flatten() {
             layer.center_on(&built.font, width, height);
         }
+    }
+
+    /// The Playdate simulator's frame, which is bundled as the Playdate SDK has no artwork.
+    fn playdate_art(&mut self, ui: &Ui) -> TextureHandle {
+        let cached = self
+            .device_images
+            .entry(Device::PLAYDATE_ID.to_owned())
+            .or_insert_with(|| {
+                let pixmap = tiny_skia::Pixmap::decode_png(PLAYDATE_ART)
+                    .expect("the bundled Playdate frame is a valid PNG");
+                let image = ColorImage::from_rgba_premultiplied(
+                    [pixmap.width() as usize, pixmap.height() as usize],
+                    pixmap.data(),
+                );
+
+                Some(
+                    ui.ctx()
+                        .load_texture(Device::PLAYDATE_ID, image, TextureOptions::LINEAR),
+                )
+            });
+
+        cached.clone().expect("the bundled frame always loads")
     }
 
     fn device_image(&mut self, ui: &Ui, device: &Device) -> Option<TextureHandle> {
@@ -774,6 +882,25 @@ fn round_mask_ring(screen: Rect, segments: usize) -> Vec<(Pos2, Pos2)> {
             (center + on_ellipse, center + on_ellipse * to_edge)
         })
         .collect()
+}
+
+/// What fonts for a screen are exported for.
+fn target_for_screen(device_id: &str) -> ExportTarget {
+    match device_id {
+        Device::PLAYDATE_ID => ExportTarget::Playdate,
+        // A screen that isn't a watch or a Playdate is most likely for a game engine.
+        Device::CUSTOM_ID => ExportTarget::Bmfont,
+        _ => ExportTarget::ConnectIq,
+    }
+}
+
+/// The default screen colour and text colour of a screen.
+fn screen_colors(device_id: &str) -> (Color32, Color32) {
+    if device_id == Device::PLAYDATE_ID {
+        (PLAYDATE_SCREEN_COLOR, PLAYDATE_INK_COLOR)
+    } else {
+        (Color32::BLACK, Color32::WHITE)
+    }
 }
 
 fn load_png_texture(
@@ -826,6 +953,92 @@ mod tests {
             assert!(on_edge, "{outer:?}");
             assert!(screen.expand(0.01).contains(outer));
         }
+    }
+
+    impl DevicePreview {
+        fn screen_side_for_test(&self) -> Option<u32> {
+            self.reference_screen().map(|screen| screen.shorter_side())
+        }
+    }
+
+    #[test]
+    fn switches_to_playdate_colours_and_back() {
+        let mut preview = DevicePreview::new(DeviceSource::GenericScreens);
+        preview.reset_layers("12:34");
+
+        preview.select_device(Device::PLAYDATE_ID.to_owned());
+
+        assert_eq!(preview.background_color, PLAYDATE_SCREEN_COLOR);
+        assert_eq!(preview.layers[0].color, PLAYDATE_INK_COLOR);
+
+        preview.select_device(Device::CUSTOM_ID.to_owned());
+
+        assert_eq!(preview.background_color, Color32::BLACK);
+        assert_eq!(preview.layers[0].color, Color32::WHITE);
+    }
+
+    #[test]
+    fn picking_a_screen_picks_its_export_target() {
+        let mut preview = DevicePreview::new(DeviceSource::GenericScreens);
+
+        preview.pick_device(Device::PLAYDATE_ID.to_owned());
+        assert_eq!(preview.take_picked_target(), Some(ExportTarget::Playdate));
+        assert_eq!(preview.take_picked_target(), None);
+
+        preview.pick_device("round-454x454".to_owned());
+        assert_eq!(preview.take_picked_target(), Some(ExportTarget::ConnectIq));
+
+        preview.pick_device(Device::CUSTOM_ID.to_owned());
+        assert_eq!(preview.take_picked_target(), Some(ExportTarget::Bmfont));
+    }
+
+    #[test]
+    fn opens_generic_watch_screens_as_themselves_not_as_custom() {
+        let mut preview = DevicePreview::new(DeviceSource::GenericScreens);
+        let round = Device::generic(454, 454, ScreenShape::Round).reference_screen();
+
+        preview.select_reference_screen(&round);
+
+        assert_eq!(preview.device_id, "round-454x454");
+    }
+
+    #[test]
+    fn opening_a_project_screen_leaves_the_target_alone() {
+        let mut preview = DevicePreview::new(DeviceSource::GenericScreens);
+
+        preview.select_reference_screen(&Device::playdate().reference_screen());
+
+        assert_eq!(preview.take_picked_target(), None);
+        assert_eq!(preview.screen_side_for_test(), Some(240));
+    }
+
+    #[test]
+    fn keeps_colours_the_user_picked_when_switching_screens() {
+        let mut preview = DevicePreview::new(DeviceSource::GenericScreens);
+        preview.reset_layers("12:34");
+        preview.background_color = Color32::DARK_BLUE;
+        preview.layers[0].color = Color32::RED;
+
+        preview.select_device(Device::PLAYDATE_ID.to_owned());
+
+        assert_eq!(preview.background_color, Color32::DARK_BLUE);
+        assert_eq!(preview.layers[0].color, Color32::RED);
+    }
+
+    #[test]
+    fn bundled_playdate_frame_matches_its_screen_position() {
+        let frame = tiny_skia::Pixmap::decode_png(PLAYDATE_ART).unwrap();
+        let screen = PLAYDATE_SCREEN_OFFSET * PLAYDATE_ART_SCALE;
+        let inside = frame
+            .pixel(screen.x as u32 + 10, screen.y as u32 + 10)
+            .unwrap();
+        let bezel = frame
+            .pixel(screen.x as u32 - 2, screen.y as u32 + 10)
+            .unwrap();
+
+        assert_eq!(inside.alpha(), 0);
+        assert_eq!(bezel.alpha(), 255);
+        assert!(frame.width() as f32 / PLAYDATE_ART_SCALE > 400.0 + PLAYDATE_SCREEN_OFFSET.x);
     }
 
     #[test]

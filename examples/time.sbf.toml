@@ -14,7 +14,12 @@ use_stroke = true
 [project.style.font]
 size = 110
 line_height = 1.395
-reference_screen = 454
+
+[project.style.font.reference_screen]
+device = "round-454x454"
+width = 454
+height = 454
+shape = "round"
 
 [project.style.fill]
 color = "rgba(255,255,255,1)"

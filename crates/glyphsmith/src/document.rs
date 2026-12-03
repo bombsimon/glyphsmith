@@ -8,6 +8,7 @@ use glyphsmith_core::bmfont::BitmapFont;
 use glyphsmith_core::fonts_xml::{self, Change, FontDeclaration};
 use glyphsmith_core::project::new_project;
 use glyphsmith_core::sbf::{self, Project, readable};
+use glyphsmith_core::target::ExportTarget;
 
 const NEW_PROJECT_SIZE: i32 = 48;
 const NEW_PROJECT_TEXT: &str = "0123456789:";
@@ -100,35 +101,39 @@ impl Document {
 
 /// What an export wrote.
 pub struct Export {
-    pub fnt_path: PathBuf,
-    pub png_path: PathBuf,
+    /// Every file written, the `.fnt` first.
+    pub written: Vec<PathBuf>,
     /// How `fonts.xml` next to the font changed, with the font's id, when there is one.
     pub fonts_xml: Option<(Change, String)>,
 }
 
-/// Writes `<stem>.fnt` and `<stem>.png` next to each other, and declares the font in a
-/// `fonts.xml` already in that folder.
+/// Writes the font's files for its target next to `fnt_path`. For Connect IQ, the font is
+/// also declared in a `fonts.xml` already in that folder.
 pub fn export_font(font: &BitmapFont, characters: &str, fnt_path: &Path) -> Result<Export> {
     let Some(stem) = fnt_path.file_stem().map(|stem| stem.to_string_lossy()) else {
         bail!("{} needs a file name", fnt_path.display());
     };
 
-    let files = font.files(&stem)?;
-    let fnt_path = fnt_path.with_extension("fnt");
-    let png_path = fnt_path.with_file_name(&files.page_file_name);
-    fs::write(&fnt_path, &files.fnt).with_context(|| format!("writing {}", fnt_path.display()))?;
-    fs::write(&png_path, &files.png).with_context(|| format!("writing {}", png_path.display()))?;
-    let declaration = FontDeclaration::for_built_font(&format!("{stem}.fnt"), characters, font);
     let folder = fnt_path.parent().unwrap_or(Path::new(""));
-    let fonts_xml = fonts_xml::update_in_folder(folder, &declaration)
-        .with_context(|| format!("updating {}", folder.join(fonts_xml::FILE_NAME).display()))?
-        .map(|change| (change, declaration.id));
+    let mut written = Vec::new();
 
-    Ok(Export {
-        fnt_path,
-        png_path,
-        fonts_xml,
-    })
+    for file in font.files(&stem)? {
+        let path = folder.join(&file.name);
+        fs::write(&path, &file.contents).with_context(|| format!("writing {}", path.display()))?;
+        written.push(path);
+    }
+
+    let fonts_xml = if font.target == ExportTarget::ConnectIq {
+        let declaration = FontDeclaration::for_built_font(&format!("{stem}.fnt"), characters, font);
+
+        fonts_xml::update_in_folder(folder, &declaration)
+            .with_context(|| format!("updating {}", folder.join(fonts_xml::FILE_NAME).display()))?
+            .map(|change| (change, declaration.id))
+    } else {
+        None
+    };
+
+    Ok(Export { written, fonts_xml })
 }
 
 #[cfg(test)]
@@ -197,12 +202,41 @@ mod tests {
         .unwrap();
 
         assert!(
-            fs::read_to_string(export.fnt_path)
+            fs::read_to_string(&export.written[0])
                 .unwrap()
                 .contains("file=\"time.png\"")
         );
-        assert!(export.png_path.ends_with("time.png") && export.png_path.is_file());
+        assert!(export.written[1].ends_with("time.png") && export.written[1].is_file());
         assert!(export.fonts_xml.is_none());
+    }
+
+    #[test]
+    fn exports_playdate_fonts_without_touching_fonts_xml() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut document = sample_document(folder.path());
+        ExportTarget::Playdate.set_on(&mut document.project);
+        let font = BitmapFontBuilder::new(&document.project).build().unwrap();
+        fs::write(folder.path().join("fonts.xml"), "<fonts>\n</fonts>\n").unwrap();
+
+        let export = export_font(
+            &font,
+            &document.project.text,
+            &folder.path().join("time.fnt"),
+        )
+        .unwrap();
+        let names: Vec<String> = export
+            .written
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+
+        assert_eq!(names[0], "time.fnt");
+        assert!(names[1].starts_with("time-table-") && names[1].ends_with(".png"));
+        assert!(export.fonts_xml.is_none());
+        assert_eq!(
+            fs::read_to_string(folder.path().join("fonts.xml")).unwrap(),
+            "<fonts>\n</fonts>\n"
+        );
     }
 
     #[test]
