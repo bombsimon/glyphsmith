@@ -55,6 +55,11 @@ project's text gets a complete glyph entry in memory and in `.sbf` files. The
 readable form only lists glyphs that have a setting and fills the rest back
 in when read.
 
+The readable form leaves out zeros, `false`, empty text and empty tables,
+which protobuf doesn't store either. Saving over an existing file keeps its
+leading comment, and fonts it lists that haven't changed stay where they are,
+so a hand-written project only changes where its settings did.
+
 ### Extensions
 
 Fields numbered 1000 and up are ours. snowb skips them when reading and drops
