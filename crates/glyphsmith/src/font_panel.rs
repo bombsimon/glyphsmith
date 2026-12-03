@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use egui::{ComboBox, DragValue, Slider, Ui};
+use egui::{Align, ComboBox, DragValue, Layout, Slider, Ui};
 use glyphsmith_core::font_file::extract_face;
 use glyphsmith_core::render::font_file_name;
 use glyphsmith_core::sbf::{Fill, Font, FontResource, Project, ReferenceScreen};
@@ -11,9 +11,11 @@ use glyphsmith_core::target::ExportTarget;
 
 use crate::font_picker::InstalledFontPicker;
 use crate::text_input::{color_from_css, color_to_css};
+use crate::theme;
 
 /// snowb's stroke placements, in the order it numbers them.
-const STROKE_MODES: [(i32, &str); 3] = [(0, "Outside"), (1, "Centered"), (2, "Inside")];
+const STROKE_MODES: [(i32, &str); 3] = [(0, "Outside"), (1, "Center"), (2, "Inside")];
+const LIST_ROW_HEIGHT: f32 = 24.0;
 
 enum FontAction {
     Add(Vec<u8>),
@@ -36,7 +38,7 @@ impl FontPanel {
 
     /// Shows the settings, returning whether anything changed.
     ///
-    /// `screen` is the shorter side of the previewed screen, which sizes can follow.
+    /// `screen` is the previewed screen, which sizes can follow.
     pub fn ui(
         &mut self,
         ui: &mut Ui,
@@ -45,60 +47,80 @@ impl FontPanel {
     ) -> bool {
         let mut changed = false;
 
-        ui.heading("Font");
-        changed |= Self::target(ui, project);
-        changed |= self.font_files(ui, project);
-        ui.separator();
-        changed |= Self::screen_scaling(ui, project, screen);
+        theme::section(ui, "Export", |ui| {
+            changed |= Self::target(ui, project);
+        });
+        theme::section(ui, "Fonts", |ui| {
+            changed |= self.font_files(ui, project);
+        });
+        theme::section(ui, "Size", |ui| {
+            changed |= Self::size(ui, project, screen);
+        });
+        theme::section(ui, "Included Characters", |ui| {
+            changed |= Self::characters(ui, project);
+        });
+        theme::section(ui, "Appearance", |ui| {
+            changed |= Self::colors(ui, project);
+        });
+        theme::section(ui, "Page", |ui| {
+            changed |= Self::layout(ui, project);
+        });
 
+        changed
+    }
+
+    fn size(ui: &mut Ui, project: &mut Project, screen: Option<&ReferenceScreen>) -> bool {
+        let mut changed = Self::screen_scaling(ui, project, screen);
         let style = project.style.get_or_insert_default();
         let font = style.font.get_or_insert_default();
 
-        egui::Grid::new("font-settings")
-            .num_columns(2)
-            .spacing([8.0, 6.0])
-            .show(ui, |ui| {
-                ui.label("Size");
-                changed |= Self::size_field(ui, font, screen);
-                ui.end_row();
+        theme::property_row(ui, "Size", |ui| {
+            changed |= Self::size_field(ui, font, screen);
+        });
+        theme::property_row(ui, "Line height", |ui| {
+            changed |= ui
+                .add(
+                    DragValue::new(&mut font.line_height)
+                        .range(0.5..=4.0)
+                        .speed(0.01),
+                )
+                .on_hover_text("A multiple of the font size")
+                .changed();
+        });
+        theme::property_row(ui, "Sharpness", |ui| {
+            changed |= ui
+                .add(Slider::new(&mut font.sharp, 0..=100))
+                .on_hover_text("Snaps outline points towards whole pixels")
+                .changed();
+        });
 
-                ui.label("Line height");
-                changed |= ui
-                    .add(
-                        DragValue::new(&mut font.line_height)
-                            .range(0.5..=4.0)
-                            .speed(0.01),
-                    )
-                    .on_hover_text("A multiple of the font size")
-                    .changed();
-                ui.end_row();
+        changed
+    }
 
-                ui.label("Sharpness");
-                changed |= ui
-                    .add(Slider::new(&mut font.sharp, 0..=100))
-                    .on_hover_text("Snaps outline points towards whole pixels")
-                    .changed();
-                ui.end_row();
-            });
-
-        ui.label("Characters");
-        let text_changed = ui
+    fn characters(ui: &mut Ui, project: &mut Project) -> bool {
+        let changed = ui
             .add(
                 egui::TextEdit::multiline(&mut project.text)
                     .desired_rows(2)
-                    .desired_width(f32::INFINITY),
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Every character the font should have, like 0123456789:"),
             )
             .changed();
 
-        if text_changed {
+        if changed {
             project.fill_glyph_entries();
         }
 
-        changed |= text_changed;
-        ui.separator();
-        changed |= Self::colors(ui, project);
-        ui.separator();
-        changed |= Self::layout(ui, project);
+        let count = project
+            .text
+            .chars()
+            .filter(|letter| !letter.is_control())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        theme::caption(
+            ui,
+            format!("{count} characters are exported, others are left out of the font."),
+        );
 
         changed
     }
@@ -108,10 +130,10 @@ impl FontPanel {
         let mut target = ExportTarget::of(project);
         let mut changed = false;
 
-        ui.horizontal(|ui| {
-            ui.label("Export for");
+        theme::property_row(ui, "Format", |ui| {
             ComboBox::from_id_salt("export-target")
                 .selected_text(target.label())
+                .width(ui.available_width())
                 .show_ui(ui, |ui| {
                     for option in ExportTarget::ALL {
                         changed |= ui
@@ -121,6 +143,8 @@ impl FontPanel {
                     }
                 });
         });
+
+        theme::caption(ui, Self::target_description(target));
 
         if changed {
             target.set_on(project);
@@ -132,10 +156,10 @@ impl FontPanel {
     fn target_description(target: ExportTarget) -> &'static str {
         match target {
             ExportTarget::ConnectIq => {
-                "A .fnt and .png of white glyphs on black, and an existing fonts.xml is updated"
+                "White glyphs on black, and an existing fonts.xml is updated."
             }
-            ExportTarget::Bmfont => "A .fnt and .png of white glyphs on transparent",
-            ExportTarget::Playdate => "A 1-bit .fnt and -table-W-H.png font for Playdate",
+            ExportTarget::Bmfont => "White glyphs on transparent, for game engines.",
+            ExportTarget::Playdate => "A 1-bit font table for the Playdate SDK.",
         }
     }
 
@@ -152,19 +176,21 @@ impl FontPanel {
         let reference = reference_screen(project).cloned();
         let mut scales = reference.is_some();
 
-        if !ui
-            .checkbox(&mut scales, "Scale with screen")
-            .on_hover_text(
-                "Keep the font the same share of the screen on every device. \
-                 Pixel values are for the screen size it was turned on with.",
-            )
-            .changed()
-        {
+        let toggled = theme::property_row(ui, "", |ui| {
+            ui.checkbox(&mut scales, "Scale with screen")
+                .on_hover_text(
+                    "Keep the font the same share of the screen on every device. \
+                     Pixel values are for the screen size it was turned on with.",
+                )
+                .changed()
+        });
+
+        if !toggled {
             if let Some(reference) = reference.filter(|reference| reference != screen) {
-                ui.label(format!(
-                    "Pixel values are for {}.",
-                    describe_screen(&reference)
-                ));
+                theme::caption(
+                    ui,
+                    format!("Pixel values are for {}.", describe_screen(&reference)),
+                );
             }
 
             return false;
@@ -203,7 +229,7 @@ impl FontPanel {
                     .range(1.0..=100.0)
                     .speed(0.1)
                     .fixed_decimals(1)
-                    .suffix(" % of screen"),
+                    .suffix(" %"),
             )
             .changed();
 
@@ -214,7 +240,10 @@ impl FontPanel {
         if let Some(screen) = screen {
             let pixels =
                 (font.size as f32 * screen.shorter_side() as f32 / reference as f32).round();
-            ui.label(format!("{pixels} px here"));
+            ui.label(
+                egui::RichText::new(format!("of screen, {pixels} px here"))
+                    .color(theme::secondary_text_color(ui)),
+            );
         }
 
         changed
@@ -234,34 +263,25 @@ impl FontPanel {
             .unwrap_or_default();
         let mut action = None;
 
-        if font_names.is_empty() {
-            ui.label("Add a font to start.");
-        }
+        egui::Frame::new()
+            .fill(ui.visuals().extreme_bg_color)
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .corner_radius(6)
+            .inner_margin(4)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 2.0;
 
-        for (index, name) in font_names.iter().enumerate() {
-            ui.horizontal(|ui| {
-                let role = if index == 0 { "main" } else { "fallback" };
-                ui.label(format!("{index}. {name}"))
-                    .on_hover_text(format!("Font {index}, used as the {role} font"));
-
-                if index > 0
-                    && ui
-                        .small_button("Make main")
-                        .on_hover_text("Use this as the main font, the others become fallbacks")
-                        .clicked()
-                {
-                    action = Some(FontAction::MakeMain(index));
+                if font_names.is_empty() {
+                    theme::caption(ui, "Add a font to start.");
                 }
 
-                if ui
-                    .small_button("Remove")
-                    .on_hover_text("Remove this font")
-                    .clicked()
-                {
-                    action = Some(FontAction::Remove(index));
+                for (index, name) in font_names.iter().enumerate() {
+                    if let Some(chosen) = Self::font_row(ui, index, name) {
+                        action = Some(chosen);
+                    }
                 }
             });
-        }
 
         ui.horizontal(|ui| {
             if let Some(face) = self.picker.button(ui) {
@@ -274,7 +294,10 @@ impl FontPanel {
                 }
             }
 
-            if ui.button("Add font file…").clicked()
+            if ui
+                .button("Add File…")
+                .on_hover_text("Add a .ttf, .otf or .ttc font file")
+                .clicked()
                 && let Some(path) = rfd::FileDialog::new()
                     .add_filter("Font", &["ttf", "otf", "ttc"])
                     .pick_file()
@@ -292,6 +315,14 @@ impl FontPanel {
                 }
             }
         });
+
+        if font_names.len() > 1 {
+            theme::caption(
+                ui,
+                "The first font is the main font. The others fill in characters it lacks \
+                 and can be drawn from in the glyph inspector.",
+            );
+        }
 
         match action {
             Some(FontAction::Add(font)) => project
@@ -311,51 +342,81 @@ impl FontPanel {
         true
     }
 
+    /// A font in the list: its name, its role, and a menu to reorder or remove it.
+    fn font_row(ui: &mut Ui, index: usize, name: &str) -> Option<FontAction> {
+        let mut action = None;
+        let role = if index == 0 { "Main" } else { "Fallback" };
+
+        ui.horizontal(|ui| {
+            ui.set_min_height(LIST_ROW_HEIGHT);
+            ui.add_space(4.0);
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.menu_button("⋯", |ui| {
+                    if index > 0 && ui.button("Make Main Font").clicked() {
+                        action = Some(FontAction::MakeMain(index));
+                    }
+
+                    if ui.button("Remove").clicked() {
+                        action = Some(FontAction::Remove(index));
+                    }
+                })
+                .response
+                .on_hover_text("Font options");
+                ui.label(egui::RichText::new(role).color(theme::secondary_text_color(ui)));
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(name).truncate());
+                });
+            });
+        });
+
+        action
+    }
+
     fn colors(ui: &mut Ui, project: &mut Project) -> bool {
         let style = project.style.get_or_insert_default();
         let mut changed = false;
+        // Edited on copies, so only settings someone changed are added to the project.
+        let mut fill = style.fill.clone().unwrap_or_else(Self::white_fill);
+        let mut stroke_settings = style.stroke.clone().unwrap_or_else(Self::default_stroke);
+        let stroke = &mut stroke_settings;
 
-        ui.label("Colours set brightness only, the watch tints the font when drawing.")
-            .on_hover_text("The Connect IQ compiler reads glyph coverage from brightness");
+        theme::property_row(ui, "Fill", |ui| {
+            if Self::color_button(ui, &mut fill) {
+                style.fill = Some(fill);
+                changed = true;
+            }
+        });
 
-        egui::Grid::new("color-settings")
-            .num_columns(2)
-            .spacing([8.0, 6.0])
-            .show(ui, |ui| {
-                ui.label("Fill");
-                changed |= Self::color_button(ui, style.fill.get_or_insert_with(Self::white_fill));
-                ui.end_row();
-
-                changed |= ui.checkbox(&mut style.use_stroke, "Stroke").changed();
-                let stroke = style.stroke.get_or_insert_with(Self::default_stroke);
-
-                ui.add_enabled_ui(style.use_stroke, |ui| {
-                    ui.horizontal(|ui| {
-                        changed |= Self::color_button(ui, stroke);
-                        changed |= ui
-                            .add(
-                                DragValue::new(&mut stroke.width)
-                                    .range(0..=64)
-                                    .suffix(" px"),
-                            )
-                            .changed();
-                        let mode_name = STROKE_MODES
-                            .iter()
-                            .find(|(mode, _)| *mode == stroke.stroke_type)
-                            .map_or("Outside", |(_, name)| name);
-                        ComboBox::from_id_salt("stroke-mode")
-                            .selected_text(mode_name)
-                            .show_ui(ui, |ui| {
-                                for (mode, name) in STROKE_MODES {
-                                    changed |= ui
-                                        .selectable_value(&mut stroke.stroke_type, mode, name)
-                                        .changed();
-                                }
-                            });
-                    });
-                });
-                ui.end_row();
+        theme::property_row(ui, "Stroke", |ui| {
+            ui.add_enabled_ui(style.use_stroke, |ui| {
+                changed |= Self::color_button(ui, stroke);
+                changed |= ui
+                    .add(
+                        DragValue::new(&mut stroke.width)
+                            .range(0..=64)
+                            .suffix(" px"),
+                    )
+                    .changed();
             });
+
+            // The switch sits at the end so colours line up with the fill above.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                changed |= theme::toggle(ui, &mut style.use_stroke)
+                    .on_hover_text("Outline every glyph")
+                    .changed();
+            });
+        });
+        theme::property_row(ui, "", |ui| {
+            ui.add_enabled_ui(style.use_stroke, |ui| {
+                changed |= theme::segmented(ui, &mut stroke.stroke_type, &STROKE_MODES);
+            });
+        });
+        theme::caption(ui, "Colours set brightness. Devices tint the font.");
+
+        if changed && style.stroke.as_ref() != Some(&stroke_settings) {
+            style.stroke = Some(stroke_settings);
+        }
 
         changed
     }
@@ -364,32 +425,26 @@ impl FontPanel {
         let layout = project.layout.get_or_insert_default();
         let mut changed = false;
 
-        egui::Grid::new("layout-settings")
-            .num_columns(2)
-            .spacing([8.0, 6.0])
-            .show(ui, |ui| {
-                ui.label("Padding");
-                changed |= ui
-                    .add(
-                        DragValue::new(&mut layout.padding)
-                            .range(0..=32)
-                            .suffix(" px"),
-                    )
-                    .on_hover_text("Empty border around each glyph, not needed on the watch")
-                    .changed();
-                ui.end_row();
-
-                ui.label("Spacing");
-                changed |= ui
-                    .add(
-                        DragValue::new(&mut layout.spacing)
-                            .range(0..=32)
-                            .suffix(" px"),
-                    )
-                    .on_hover_text("Gap between glyphs on the page")
-                    .changed();
-                ui.end_row();
-            });
+        theme::property_row(ui, "Padding", |ui| {
+            changed |= ui
+                .add(
+                    DragValue::new(&mut layout.padding)
+                        .range(0..=32)
+                        .suffix(" px"),
+                )
+                .on_hover_text("Empty border around each glyph, not needed on the watch")
+                .changed();
+        });
+        theme::property_row(ui, "Spacing", |ui| {
+            changed |= ui
+                .add(
+                    DragValue::new(&mut layout.spacing)
+                        .range(0..=32)
+                        .suffix(" px"),
+                )
+                .on_hover_text("Gap between glyphs on the page")
+                .changed();
+        });
 
         changed
     }

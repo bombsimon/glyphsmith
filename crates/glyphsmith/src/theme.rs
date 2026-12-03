@@ -1,0 +1,443 @@
+//! The look of the studio: the system's UI font, platform-like colours for light and dark mode,
+//! and the building blocks inspectors are laid out with.
+
+use std::sync::Arc;
+
+use egui::epaint::Shadow;
+#[cfg(target_os = "macos")]
+use egui::epaint::text::VariationCoords;
+use egui::style::{ScrollStyle, Selection, WidgetVisuals, Widgets};
+use egui::{
+    Align, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Layout,
+    Margin, RichText, Stroke, TextStyle, Theme, Ui, Vec2, Visuals, vec2,
+};
+
+/// Width of the label column in inspectors, so every control starts at the same place.
+pub const LABEL_WIDTH: f32 = 96.0;
+/// Space between a sidebar's edge and its contents.
+pub const SIDEBAR_MARGIN: Margin = Margin::symmetric(14, 12);
+const CONTROL_HEIGHT: f32 = 26.0;
+const SWITCH_WIDTH: f32 = 36.0;
+const SWITCH_HEIGHT: f32 = 20.0;
+const SECTION_SPACING: f32 = 18.0;
+const BODY_SIZE: f32 = 13.0;
+const SMALL_SIZE: f32 = 11.0;
+const SEMIBOLD_FAMILY: &str = "semibold";
+const SYSTEM_FONT: &str = "system-ui";
+const SYSTEM_FONT_SEMIBOLD: &str = "system-ui-semibold";
+const SEMIBOLD_WEIGHT: f32 = 600.0;
+
+/// The colours of one appearance, close to the platform's own controls.
+struct Palette {
+    dark: bool,
+    /// Sidebars and the toolbar.
+    window: Color32,
+    /// Behind the device, set apart from the sidebars like a document.
+    canvas: Color32,
+    popup: Color32,
+    control: Color32,
+    control_hovered: Color32,
+    control_pressed: Color32,
+    control_border: Color32,
+    field: Color32,
+    separator: Color32,
+    text: Color32,
+    secondary_text: Color32,
+    accent: Color32,
+    warning: Color32,
+    error: Color32,
+}
+
+impl Palette {
+    const DARK: Self = Self {
+        dark: true,
+        window: Color32::from_rgb(0x26, 0x26, 0x27),
+        canvas: Color32::from_rgb(0x1A, 0x1A, 0x1B),
+        popup: Color32::from_rgb(0x2E, 0x2E, 0x30),
+        control: Color32::from_rgb(0x3A, 0x3A, 0x3C),
+        control_hovered: Color32::from_rgb(0x46, 0x46, 0x48),
+        control_pressed: Color32::from_rgb(0x52, 0x52, 0x55),
+        control_border: Color32::TRANSPARENT,
+        field: Color32::from_rgb(0x1E, 0x1E, 0x1F),
+        separator: Color32::from_rgb(0x3A, 0x3A, 0x3C),
+        text: Color32::from_rgb(0xE8, 0xE8, 0xEA),
+        secondary_text: Color32::from_rgb(0x98, 0x98, 0x9D),
+        accent: Color32::from_rgb(0x0A, 0x84, 0xFF),
+        warning: Color32::from_rgb(0xFF, 0x9F, 0x0A),
+        error: Color32::from_rgb(0xFF, 0x45, 0x3A),
+    };
+
+    const LIGHT: Self = Self {
+        dark: false,
+        window: Color32::from_rgb(0xF3, 0xF3, 0xF4),
+        canvas: Color32::from_rgb(0xE3, 0xE3, 0xE6),
+        popup: Color32::from_rgb(0xFB, 0xFB, 0xFC),
+        control: Color32::WHITE,
+        control_hovered: Color32::from_rgb(0xF2, 0xF2, 0xF4),
+        control_pressed: Color32::from_rgb(0xE2, 0xE2, 0xE6),
+        control_border: Color32::from_rgb(0xD0, 0xD0, 0xD4),
+        field: Color32::WHITE,
+        separator: Color32::from_rgb(0xDA, 0xDA, 0xDE),
+        text: Color32::from_rgb(0x1D, 0x1D, 0x1F),
+        secondary_text: Color32::from_rgb(0x6E, 0x6E, 0x73),
+        accent: Color32::from_rgb(0x00, 0x7A, 0xFF),
+        warning: Color32::from_rgb(0xB2, 0x50, 0x00),
+        error: Color32::from_rgb(0xD7, 0x00, 0x15),
+    };
+
+    fn widget(&self, fill: Color32, border: Color32) -> WidgetVisuals {
+        WidgetVisuals {
+            bg_fill: fill,
+            weak_bg_fill: fill,
+            bg_stroke: Stroke::new(1.0, border),
+            corner_radius: CornerRadius::same(6),
+            fg_stroke: Stroke::new(1.0, self.text),
+            expansion: 0.0,
+        }
+    }
+
+    fn visuals(&self) -> Visuals {
+        let base = if self.dark {
+            Visuals::dark()
+        } else {
+            Visuals::light()
+        };
+        let mut noninteractive = self.widget(self.window, self.separator);
+        noninteractive.fg_stroke = Stroke::new(1.0, self.text);
+
+        Visuals {
+            widgets: Widgets {
+                noninteractive,
+                inactive: self.widget(self.control, self.control_border),
+                hovered: self.widget(self.control_hovered, self.control_border),
+                active: self.widget(self.control_pressed, self.control_border),
+                open: self.widget(self.control_hovered, self.control_border),
+            },
+            selection: Selection {
+                bg_fill: self
+                    .accent
+                    .gamma_multiply(if self.dark { 0.45 } else { 0.25 }),
+                stroke: Stroke::new(1.0, self.text),
+            },
+            weak_text_color: Some(self.secondary_text),
+            hyperlink_color: self.accent,
+            faint_bg_color: self.control.gamma_multiply(0.5),
+            extreme_bg_color: self.field,
+            text_edit_bg_color: Some(self.field),
+            warn_fg_color: self.warning,
+            error_fg_color: self.error,
+            window_corner_radius: CornerRadius::same(10),
+            menu_corner_radius: CornerRadius::same(8),
+            window_fill: self.popup,
+            window_stroke: Stroke::new(1.0, self.separator),
+            window_shadow: Shadow {
+                offset: [0, 8],
+                blur: 24,
+                spread: 0,
+                color: Color32::from_black_alpha(if self.dark { 110 } else { 40 }),
+            },
+            popup_shadow: Shadow {
+                offset: [0, 4],
+                blur: 14,
+                spread: 0,
+                color: Color32::from_black_alpha(if self.dark { 90 } else { 30 }),
+            },
+            panel_fill: self.window,
+            slider_trailing_fill: true,
+            ..base
+        }
+    }
+
+    fn style(&self) -> egui::Style {
+        let mut style = egui::Style {
+            visuals: self.visuals(),
+            ..Default::default()
+        };
+        let spacing = &mut style.spacing;
+        spacing.item_spacing = vec2(8.0, 8.0);
+        spacing.button_padding = vec2(10.0, 4.0);
+        spacing.interact_size = vec2(40.0, CONTROL_HEIGHT);
+        spacing.menu_margin = Margin::same(6);
+        spacing.window_margin = Margin::same(12);
+        spacing.icon_width = 16.0;
+        spacing.icon_width_inner = 9.0;
+        spacing.icon_spacing = 6.0;
+        spacing.slider_width = 120.0;
+        spacing.combo_width = 120.0;
+        spacing.scroll = ScrollStyle::floating();
+
+        let proportional = |size| FontId::new(size, FontFamily::Proportional);
+        style.text_styles = [
+            (TextStyle::Small, proportional(SMALL_SIZE)),
+            (TextStyle::Body, proportional(BODY_SIZE)),
+            (TextStyle::Button, proportional(BODY_SIZE)),
+            (TextStyle::Heading, semibold(BODY_SIZE)),
+            (
+                TextStyle::Monospace,
+                FontId::new(BODY_SIZE - 1.0, FontFamily::Monospace),
+            ),
+        ]
+        .into();
+
+        style
+    }
+}
+
+/// Applies the system font and both appearances. Which one shows follows the system setting.
+pub fn install(context: &Context) {
+    install_system_font(context);
+    context.set_style_of(Theme::Dark, Palette::DARK.style());
+    context.set_style_of(Theme::Light, Palette::LIGHT.style());
+}
+
+fn palette(ui: &Ui) -> &'static Palette {
+    if ui.visuals().dark_mode {
+        &Palette::DARK
+    } else {
+        &Palette::LIGHT
+    }
+}
+
+/// The colour behind the device preview.
+pub fn canvas_color(ui: &Ui) -> Color32 {
+    palette(ui).canvas
+}
+
+pub fn accent_color(ui: &Ui) -> Color32 {
+    palette(ui).accent
+}
+
+pub fn secondary_text_color(ui: &Ui) -> Color32 {
+    palette(ui).secondary_text
+}
+
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(SEMIBOLD_FAMILY.into()))
+}
+
+/// The one button that does what the window is for, filled with the accent colour.
+pub fn primary_button(ui: &Ui, text: &str) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text).color(Color32::WHITE))
+        .fill(accent_color(ui))
+        .stroke(Stroke::NONE)
+}
+
+/// A square button showing a symbol, like the + and − under a list.
+pub fn icon_button(symbol: &str) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(symbol).size(BODY_SIZE + 2.0))
+        .min_size(Vec2::splat(CONTROL_HEIGHT))
+}
+
+/// An on and off switch, as macOS uses for turning a group of settings on.
+pub fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
+    let size = vec2(SWITCH_WIDTH, SWITCH_HEIGHT);
+    let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
+
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), *on, ""));
+
+    if ui.is_rect_visible(rect) {
+        let how_on = ui.ctx().animate_bool_responsive(response.id, *on);
+        let off_fill = ui.visuals().widgets.inactive.bg_fill;
+        let off_fill = if response.hovered() {
+            ui.visuals().widgets.hovered.bg_fill
+        } else {
+            off_fill
+        };
+        let fill = off_fill.lerp_to_gamma(accent_color(ui), how_on);
+        let radius = rect.height() / 2.0;
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            radius,
+            fill,
+            ui.visuals().widgets.inactive.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+
+        let knob_x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
+        let knob_center = egui::pos2(knob_x, rect.center().y);
+        painter.circle_filled(
+            knob_center + vec2(0.0, 0.5),
+            radius - 1.5,
+            Color32::from_black_alpha(50),
+        );
+        painter.circle_filled(knob_center, radius - 2.0, Color32::WHITE);
+    }
+
+    response
+}
+
+/// Mutually exclusive options in one track, sharing the width left in the row equally,
+/// like a macOS segmented control.
+pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    const GAP: f32 = 2.0;
+    const TRACK_INSET: i8 = 2;
+    let count = options.len().max(1) as f32;
+    let segment_height = CONTROL_HEIGHT - 2.0 * TRACK_INSET as f32;
+    let mut changed = false;
+
+    egui::Frame::new()
+        .fill(ui.visuals().widgets.inactive.weak_bg_fill)
+        .stroke(ui.visuals().widgets.inactive.bg_stroke)
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(Margin::same(TRACK_INSET))
+        .show(ui, |ui| {
+            // Measured inside the track, so its border and inset never widen the sidebar.
+            let width = ((ui.available_width() - GAP * (count - 1.0)) / count).floor();
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                // Narrow segments still fit their label.
+                ui.spacing_mut().button_padding.x = 4.0;
+
+                for (option, label) in options {
+                    let button = egui::Button::selectable(*value == *option, *label)
+                        .truncate()
+                        .corner_radius(CornerRadius::same(5));
+
+                    if ui.add_sized([width, segment_height], button).clicked() && *value != *option
+                    {
+                        *value = *option;
+                        changed = true;
+                    }
+                }
+            });
+        });
+
+    changed
+}
+
+/// A titled group of settings, set apart from the one above it.
+pub fn section<R>(ui: &mut Ui, title: &str, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    if ui.min_rect().height() > 0.0 && ui.cursor().top() > ui.min_rect().top() {
+        ui.add_space(SECTION_SPACING / 2.0);
+        ui.separator();
+        ui.add_space(SECTION_SPACING / 2.0 - ui.spacing().item_spacing.y);
+    }
+
+    ui.label(RichText::new(title).text_style(TextStyle::Heading));
+
+    add_contents(ui)
+}
+
+/// A setting with its name in the label column and its controls after it.
+pub fn property_row<R>(ui: &mut Ui, label: &str, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(
+            vec2(LABEL_WIDTH, CONTROL_HEIGHT),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.set_min_width(LABEL_WIDTH);
+                ui.label(RichText::new(label).color(secondary_text_color(ui)));
+            },
+        );
+
+        add_contents(ui)
+    })
+    .inner
+}
+
+/// A short explanation in small secondary text, wrapped to the sidebar.
+pub fn caption(ui: &mut Ui, text: impl Into<String>) {
+    ui.label(
+        RichText::new(text.into())
+            .small()
+            .color(secondary_text_color(ui)),
+    );
+}
+
+/// Secondary text centred in the space left, for panels with nothing to show yet.
+pub fn placeholder(ui: &mut Ui, text: &str) {
+    ui.add_space(24.0);
+    ui.vertical_centered(|ui| {
+        ui.label(RichText::new(text).color(secondary_text_color(ui)));
+    });
+}
+
+/// Puts the system's UI font first, with egui's own fonts behind it for symbols it lacks.
+fn install_system_font(context: &Context) {
+    let Some((regular, semibold)) = system_font() else {
+        // egui's bundled font is still better than no text.
+        return;
+    };
+
+    let mut definitions = FontDefinitions::default();
+    let fallbacks = definitions
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+
+    for (name, data) in [(SYSTEM_FONT, regular), (SYSTEM_FONT_SEMIBOLD, semibold)] {
+        definitions
+            .font_data
+            .insert(name.to_owned(), Arc::new(data));
+    }
+
+    let family_starting_with = |first: &str| {
+        std::iter::once(first.to_owned())
+            .chain(fallbacks.iter().cloned())
+            .collect::<Vec<_>>()
+    };
+    definitions
+        .families
+        .insert(FontFamily::Proportional, family_starting_with(SYSTEM_FONT));
+    definitions.families.insert(
+        FontFamily::Name(SEMIBOLD_FAMILY.into()),
+        family_starting_with(SYSTEM_FONT_SEMIBOLD),
+    );
+    context.set_fonts(definitions);
+}
+
+/// San Francisco, a variable font with every weight in one file.
+#[cfg(target_os = "macos")]
+fn system_font() -> Option<(FontData, FontData)> {
+    const PATH: &str = "/System/Library/Fonts/SFNS.ttf";
+    let bytes: Arc<Vec<u8>> = Arc::new(std::fs::read(PATH).ok()?);
+    let at_weight = |weight: f32| {
+        let mut data = FontData::from_blob(bytes.clone(), 0);
+        data.tweak.coords = VariationCoords::new([(b"wght", weight)]);
+
+        data
+    };
+
+    Some((at_weight(400.0), at_weight(SEMIBOLD_WEIGHT)))
+}
+
+/// Segoe UI on Windows, and the desktop's usual sans-serif on Linux.
+#[cfg(not(target_os = "macos"))]
+fn system_font() -> Option<(FontData, FontData)> {
+    const FAMILIES: [&str; 5] = [
+        "Segoe UI",
+        "Cantarell",
+        "Ubuntu",
+        "Noto Sans",
+        "DejaVu Sans",
+    ];
+    let mut database = fontdb::Database::new();
+    database.load_system_fonts();
+    let load = |family: &str, weight: u16| {
+        let id = database.query(&fontdb::Query {
+            families: &[fontdb::Family::Name(family)],
+            weight: fontdb::Weight(weight),
+            ..Default::default()
+        })?;
+
+        database.with_face_data(id, |data, index| {
+            FontData::from_blob(Arc::new(data.to_vec()), index)
+        })
+    };
+
+    FAMILIES.iter().find_map(|family| {
+        let regular = load(family, 400)?;
+        let semibold = load(family, SEMIBOLD_WEIGHT as u16).unwrap_or_else(|| regular.clone());
+
+        Some((regular, semibold))
+    })
+}

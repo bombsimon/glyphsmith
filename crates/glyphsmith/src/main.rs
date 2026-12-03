@@ -4,8 +4,10 @@ mod document;
 mod font_panel;
 mod font_picker;
 mod glyph_panel;
+mod menu;
 mod preview;
 mod text_input;
+mod theme;
 
 use std::path::PathBuf;
 
@@ -13,10 +15,19 @@ use app::StudioApp;
 
 fn main() -> eframe::Result {
     let project_path = std::env::args_os().nth(1).map(PathBuf::from);
+    let viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1440.0, 900.0])
+        .with_min_inner_size([1000.0, 640.0]);
+    // On macOS the toolbar continues the title bar, as in other Mac apps.
+    let viewport = if cfg!(target_os = "macos") {
+        viewport
+            .with_fullsize_content_view(true)
+            .with_titlebar_shown(false)
+    } else {
+        viewport
+    };
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1400.0, 900.0])
-            .with_min_inner_size([900.0, 600.0]),
+        viewport,
         ..Default::default()
     };
 
@@ -29,7 +40,11 @@ fn main() -> eframe::Result {
                 .and_then(|storage| eframe::get_value(storage, app::DEVICE_SOURCE_KEY))
                 .unwrap_or_default();
 
-            Ok(Box::new(StudioApp::new(project_path, device_source)))
+            Ok(Box::new(StudioApp::new(
+                &creation_context.egui_ctx,
+                project_path,
+                device_source,
+            )))
         }),
     )
 }

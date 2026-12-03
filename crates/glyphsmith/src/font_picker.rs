@@ -35,7 +35,9 @@ impl InstalledFontPicker {
     pub fn button(&mut self, ui: &mut Ui) -> Option<InstalledFace> {
         // Loading starts as soon as the button shows, so the list is ready when opened.
         self.poll_loading(ui);
-        let response = ui.button("Add installed font…");
+        let response = ui
+            .button("Add Installed…")
+            .on_hover_text("Pick from the fonts installed on this computer");
 
         Popup::from_toggle_button_response(&response)
             // Clicking the search field must not close the list.

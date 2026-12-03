@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use egui::{
-    Color32, ColorImage, ComboBox, Popup, PopupCloseBehavior, Pos2, Rect, Sense, Stroke,
-    StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
+    Color32, ColorImage, ComboBox, PopupCloseBehavior, Pos2, Rect, Sense, Stroke, StrokeKind,
+    TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
 };
 use glyphsmith_core::bmfont::BitmapFont;
 use glyphsmith_core::device::{Device, DeviceCatalog, DeviceSource, ScreenShape};
@@ -14,6 +14,7 @@ use glyphsmith_core::target::ExportTarget;
 
 use crate::atlas::BuiltFont;
 use crate::text_input::matches_search;
+use crate::theme;
 
 /// Space around the screen when a device has no artwork to frame it.
 const BARE_SCREEN_MARGIN: f32 = 24.0;
@@ -35,7 +36,11 @@ const PLAYDATE_SCREEN_OFFSET: Vec2 = vec2(74.0, 56.0);
 /// The light reflective screen and dark ink of a Playdate, as its simulator shows them.
 const PLAYDATE_SCREEN_COLOR: Color32 = Color32::from_rgb(0xD6, 0xD3, 0xCB);
 const PLAYDATE_INK_COLOR: Color32 = Color32::from_rgb(0x31, 0x2E, 0x28);
-const SELECTION_COLOR: Color32 = Color32::from_rgb(240, 190, 60);
+const DEVICE_PICKER_WIDTH: f32 = 260.0;
+const LIST_ROW_HEIGHT: f32 = 24.0;
+const ZOOM_LABEL_WIDTH: f32 = 52.0;
+/// Each zoom step, so two steps make roughly half or double.
+const ZOOM_STEP: f32 = 1.25;
 
 /// Horizontal alignment, matching `Graphics.TEXT_JUSTIFY_*` on the watch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -302,54 +307,140 @@ impl DevicePreview {
         }
     }
 
-    pub fn toolbar(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            let selected_name = self
-                .device()
-                .map(Self::device_label)
-                .unwrap_or_else(|| "No devices".to_owned());
-            ComboBox::from_id_salt("device")
-                .selected_text(selected_name)
-                .height(400.0)
-                // Clicking the search field must not close the list.
-                .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-                .show_ui(ui, |ui| self.device_list(ui));
-            self.device_source_menu(ui);
+    /// The screen to preview on, for the window's toolbar.
+    pub fn device_picker(&mut self, ui: &mut Ui) {
+        let selected_name = self
+            .device()
+            .map(Self::device_label)
+            .unwrap_or_else(|| "No devices".to_owned());
+        ComboBox::from_id_salt("device")
+            .selected_text(selected_name)
+            .width(DEVICE_PICKER_WIDTH)
+            .height(400.0)
+            // Clicking the search field must not close the list.
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show_ui(ui, |ui| self.device_list(ui))
+            .response
+            .on_hover_text("The screen to preview on");
+    }
 
-            if self.device_id == Device::CUSTOM_ID {
-                self.custom_screen_size(ui);
+    /// Zoom out, the zoom level, zoom in and fitting, as in other canvas apps.
+    pub fn zoom_controls(&mut self, ui: &mut Ui) {
+        #[derive(Clone, Copy)]
+        enum Control {
+            Out,
+            Level,
+            In,
+            Fit,
+        }
+
+        let mut controls = [Control::Out, Control::Level, Control::In, Control::Fit];
+
+        // A toolbar's right side is filled from the right edge inwards.
+        if ui.layout().prefer_right_to_left() {
+            controls.reverse();
+        }
+
+        ui.spacing_mut().item_spacing.x = 2.0;
+
+        for control in controls {
+            match control {
+                Control::Out => {
+                    if ui
+                        .add(theme::icon_button("−"))
+                        .on_hover_text("Zoom out (⌘−)")
+                        .clicked()
+                    {
+                        self.zoom_out();
+                    }
+                }
+                Control::Level => {
+                    let percent = format!("{:.0}%", self.zoom * 100.0);
+
+                    if ui
+                        .add(egui::Button::new(percent).min_size(vec2(ZOOM_LABEL_WIDTH, 0.0)))
+                        .on_hover_text("Actual size, one screen pixel per point (⌘0)")
+                        .clicked()
+                    {
+                        self.actual_size();
+                    }
+                }
+                Control::In => {
+                    if ui
+                        .add(theme::icon_button("+"))
+                        .on_hover_text("Zoom in (⌘=)")
+                        .clicked()
+                    {
+                        self.zoom_in();
+                    }
+                }
+                Control::Fit => {
+                    ui.add_space(4.0);
+
+                    if ui
+                        .add(egui::Button::selectable(self.fit_to_view, "Fit"))
+                        .on_hover_text("Fit the device to the window, up to actual size (⌘9)")
+                        .clicked()
+                    {
+                        self.fit_to_view = !self.fit_to_view;
+                    }
+
+                    ui.add_space(4.0);
+                }
             }
+        }
+    }
 
-            if ui
-                .add(
-                    egui::Slider::new(&mut self.zoom, MIN_ZOOM..=MAX_ZOOM)
-                        .text("zoom")
-                        .logarithmic(true),
-                )
-                .changed()
-            {
-                self.fit_to_view = false;
-            }
+    pub fn zoom_in(&mut self) {
+        self.set_zoom(self.zoom * ZOOM_STEP);
+    }
 
-            ui.checkbox(&mut self.fit_to_view, "Fit")
-                .on_hover_text("Fit the device to the window, up to real size");
-            ui.label("Background");
+    pub fn zoom_out(&mut self) {
+        self.set_zoom(self.zoom / ZOOM_STEP);
+    }
+
+    pub fn actual_size(&mut self) {
+        self.set_zoom(1.0);
+    }
+
+    pub fn zoom_to_fit(&mut self) {
+        self.fit_to_view = true;
+    }
+
+    fn set_zoom(&mut self, zoom: f32) {
+        self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        self.fit_to_view = false;
+    }
+
+    /// Where devices come from, a custom screen's size and the background, for the sidebar.
+    pub fn screen_settings(&mut self, ui: &mut Ui) {
+        theme::property_row(ui, "Devices", |ui| self.device_source_picker(ui));
+        theme::caption(ui, self.source_summary());
+
+        if self.device_id == Device::CUSTOM_ID {
+            self.custom_screen_size(ui);
+        }
+
+        theme::property_row(ui, "Background", |ui| {
             egui::color_picker::color_edit_button_srgba(
                 ui,
                 &mut self.background_color,
                 egui::color_picker::Alpha::Opaque,
             );
 
-            if ui.button("Image…").clicked()
+            if self.background_image.is_some() {
+                if ui.button("Remove Image").clicked() {
+                    self.background_image = None;
+                }
+            } else if ui
+                .button("Image…")
+                .on_hover_text("Show a PNG behind the text, like a watch face design")
+                .clicked()
                 && let Some(path) = rfd::FileDialog::new()
                     .add_filter("PNG image", &["png"])
                     .pick_file()
             {
                 self.load_background_image(ui, &path);
-            }
-
-            if self.background_image.is_some() && ui.button("Remove image").clicked() {
-                self.background_image = None;
             }
         });
     }
@@ -407,29 +498,31 @@ impl DevicePreview {
     }
 
     /// Chooses between the installed SDK, an SDK in another folder and generic screens.
-    fn device_source_menu(&mut self, ui: &mut Ui) {
-        let response = ui
-            .button("Devices…")
-            .on_hover_text("Where the device list comes from");
+    fn device_source_picker(&mut self, ui: &mut Ui) {
+        let selected = match self.source {
+            DeviceSource::InstalledSdk => "Connect IQ SDK",
+            DeviceSource::Folder(_) => "SDK in folder",
+            DeviceSource::GenericScreens => "Generic screens",
+        };
+        let mut chosen = None;
 
-        Popup::from_toggle_button_response(&response)
-            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-            .width(320.0)
-            .show(|ui| {
-                let mut chosen = None;
-                let installed = DeviceSource::InstalledSdk;
-
+        ComboBox::from_id_salt("device-source")
+            .selected_text(selected)
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
                 if ui
-                    .radio(self.source == installed, "Connect IQ SDK, default location")
+                    .selectable_label(self.source == DeviceSource::InstalledSdk, "Connect IQ SDK")
+                    .on_hover_text("Devices from the SDK Manager's default location")
                     .clicked()
                 {
-                    chosen = Some(installed);
+                    chosen = Some(DeviceSource::InstalledSdk);
                 }
 
-                let in_folder = matches!(self.source, DeviceSource::Folder(_));
-
                 if ui
-                    .radio(in_folder, "Connect IQ SDK in another folder…")
+                    .selectable_label(
+                        matches!(self.source, DeviceSource::Folder(_)),
+                        "SDK in Another Folder…",
+                    )
                     .clicked()
                     && let Some(folder) = rfd::FileDialog::new()
                         .set_title("Choose the ConnectIQ or Devices folder")
@@ -439,22 +532,20 @@ impl DevicePreview {
                 }
 
                 if ui
-                    .radio(
+                    .selectable_label(
                         self.source == DeviceSource::GenericScreens,
-                        "No SDK, generic screens only",
+                        "Generic screens",
                     )
+                    .on_hover_text("Plain round and square screens, without an SDK")
                     .clicked()
                 {
                     chosen = Some(DeviceSource::GenericScreens);
                 }
-
-                ui.separator();
-                ui.label(self.source_summary());
-
-                if let Some(source) = chosen {
-                    self.set_source(source);
-                }
             });
+
+        if let Some(source) = chosen {
+            self.set_source(source);
+        }
     }
 
     fn source_summary(&self) -> String {
@@ -479,18 +570,22 @@ impl DevicePreview {
 
     fn custom_screen_size(&mut self, ui: &mut Ui) {
         let screen = &mut self.custom_screen;
-        let mut round = screen.shape == ScreenShape::Round;
-        ui.add(egui::DragValue::new(&mut screen.width).range(16..=MAX_CUSTOM_SIDE));
-        ui.label("×");
-        ui.add(egui::DragValue::new(&mut screen.height).range(16..=MAX_CUSTOM_SIDE));
 
-        if ui.checkbox(&mut round, "Round").changed() {
-            screen.shape = if round {
-                ScreenShape::Round
-            } else {
-                ScreenShape::Rectangle
-            };
-        }
+        theme::property_row(ui, "Size", |ui| {
+            ui.add(egui::DragValue::new(&mut screen.width).range(16..=MAX_CUSTOM_SIDE));
+            ui.label("×");
+            ui.add(egui::DragValue::new(&mut screen.height).range(16..=MAX_CUSTOM_SIDE));
+        });
+        theme::property_row(ui, "Shape", |ui| {
+            theme::segmented(
+                ui,
+                &mut screen.shape,
+                &[
+                    (ScreenShape::Round, "Round"),
+                    (ScreenShape::Rectangle, "Rectangle"),
+                ],
+            );
+        });
     }
 
     /// Picks the zoom that fits the device into `available`, unless the user chose one.
@@ -549,11 +644,14 @@ impl DevicePreview {
             screen_offset,
         } = self.art_layout(ui, &device);
         let screen_size = vec2(device.width as f32, device.height as f32);
+        let art_size = art_size * self.zoom;
+        // The whole canvas takes clicks, so clicking beside the device deselects text.
         let (response, painter) =
-            ui.allocate_painter(art_size * self.zoom, Sense::click_and_drag());
+            ui.allocate_painter(art_size.max(ui.available_size()), Sense::click_and_drag());
+        let art_rect = Rect::from_center_size(response.rect.center(), art_size);
         let mapping = ScreenMapping {
             screen_rect: Rect::from_min_size(
-                response.rect.min + screen_offset * self.zoom,
+                art_rect.min + screen_offset * self.zoom,
                 screen_size * self.zoom,
             ),
             zoom: self.zoom,
@@ -579,14 +677,19 @@ impl DevicePreview {
 
         match &device_art {
             Some(texture) => {
-                painter.image(texture.id(), response.rect, full_uv, Color32::WHITE);
+                painter.image(texture.id(), art_rect, full_uv, Color32::WHITE);
             }
-            None => Self::paint_bare_screen_mask(&painter, &mapping, device.shape, ui),
+            None => Self::paint_bare_screen_mask(
+                &painter,
+                &mapping,
+                device.shape,
+                theme::canvas_color(ui),
+            ),
         }
 
         if let Some(built) = built {
             self.handle_dragging(&response, &mapping, &built.font);
-            self.paint_selection(&painter, &mapping, &built.font);
+            self.paint_selection(&painter, &mapping, &built.font, theme::accent_color(ui));
         }
     }
 
@@ -625,13 +728,13 @@ impl DevicePreview {
         painter: &egui::Painter,
         mapping: &ScreenMapping,
         shape: ScreenShape,
-        ui: &Ui,
+        canvas_color: Color32,
     ) {
         if shape != ScreenShape::Round {
             return;
         }
 
-        let color = ui.visuals().panel_fill;
+        let color = canvas_color;
         let mut mesh = egui::Mesh::default();
 
         for (inner, outer) in round_mask_ring(mapping.screen_rect, ROUND_MASK_SEGMENTS) {
@@ -694,7 +797,13 @@ impl DevicePreview {
         })
     }
 
-    fn paint_selection(&self, painter: &egui::Painter, mapping: &ScreenMapping, font: &BitmapFont) {
+    fn paint_selection(
+        &self,
+        painter: &egui::Painter,
+        mapping: &ScreenMapping,
+        font: &BitmapFont,
+        color: Color32,
+    ) {
         let Some(layer) = self.selected_layer.and_then(|index| self.layers.get(index)) else {
             return;
         };
@@ -704,112 +813,151 @@ impl DevicePreview {
             mapping.to_canvas(left as f32, top as f32),
             vec2(width as f32, height as f32) * mapping.zoom,
         );
-        painter.rect_stroke(
-            rect,
-            0.0,
-            Stroke::new(1.0, SELECTION_COLOR),
-            StrokeKind::Outside,
-        );
+        painter.rect_stroke(rect, 0.0, Stroke::new(1.5, color), StrokeKind::Outside);
     }
 
-    /// The list of text layers with their position, alignment and colour.
-    pub fn layer_list(&mut self, ui: &mut Ui, built: Option<&BuiltFont>) {
-        let mut removed = None;
-        let mut centered = None;
+    pub fn selected_layer(&self) -> Option<usize> {
+        self.selected_layer
+    }
 
-        for (index, layer) in self.layers.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
-                let selected = self.selected_layer == Some(index);
+    /// The texts on the screen as a list to pick from, with buttons to add and remove them.
+    pub fn text_list(&mut self, ui: &mut Ui, built: Option<&BuiltFont>) {
+        egui::Frame::new()
+            .fill(ui.visuals().extreme_bg_color)
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .corner_radius(6)
+            .inner_margin(4)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
 
-                if ui
-                    .selectable_label(selected, format!("Text {}", index + 1))
-                    .clicked()
-                {
-                    self.selected_layer = Some(index);
+                if self.layers.is_empty() {
+                    theme::caption(ui, "No texts. Add one to preview the font.");
                 }
 
-                ui.add(egui::TextEdit::singleline(&mut layer.text).desired_width(140.0));
-                ui.label("x");
-                ui.add(egui::DragValue::new(&mut layer.x));
-                ui.label("y");
-                ui.add(egui::DragValue::new(&mut layer.y));
+                for (index, layer) in self.layers.iter().enumerate() {
+                    let name = if layer.text.trim().is_empty() {
+                        "Empty text".to_owned()
+                    } else {
+                        layer.text.clone()
+                    };
+                    let row = egui::Button::selectable(self.selected_layer == Some(index), name)
+                        .truncate()
+                        .min_size(vec2(ui.available_width(), LIST_ROW_HEIGHT));
+
+                    if ui.add(row).clicked() {
+                        self.selected_layer = Some(index);
+                    }
+                }
+            });
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+
+            if ui
+                .add(theme::icon_button("+"))
+                .on_hover_text("Add a text")
+                .clicked()
+            {
+                self.add_layer();
+            }
+
+            let selected = self
+                .selected_layer
+                .filter(|index| *index < self.layers.len());
+
+            if ui
+                .add_enabled(selected.is_some(), theme::icon_button("−"))
+                .on_hover_text("Remove the selected text")
+                .clicked()
+                && let Some(index) = selected
+            {
+                self.layers.remove(index);
+                self.selected_layer = None;
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button("Center All")
+                    .on_hover_text(
+                        "Move every text to the middle of the screen, e.g. after changing device",
+                    )
+                    .clicked()
+                {
+                    self.center_layers(built, 0..=self.layers.len().saturating_sub(1));
+                }
+            });
+        });
+    }
+
+    fn add_layer(&mut self) {
+        let template = self.layers.last().cloned();
+        let ink = screen_colors(&self.device_id).1;
+        let (width, height) = self
+            .device()
+            .map_or((454, 454), |device| (device.width, device.height));
+        self.layers.push(TextLayer {
+            y: height as i32 * 3 / 4,
+            x: width as i32 / 2,
+            ..template.unwrap_or(TextLayer {
+                text: "123".to_owned(),
+                x: 0,
+                y: 0,
+                color: ink,
+                justify: Justify::Center,
+                vertical_center: true,
+            })
+        });
+        self.selected_layer = Some(self.layers.len() - 1);
+    }
+
+    /// The selected text's content, position, alignment and colour, for the inspector.
+    pub fn text_inspector(&mut self, ui: &mut Ui, built: Option<&BuiltFont>) {
+        let Some(index) = self
+            .selected_layer
+            .filter(|index| *index < self.layers.len())
+        else {
+            theme::placeholder(ui, "Select a text on the screen or in the sidebar.");
+
+            return;
+        };
+
+        let layer = &mut self.layers[index];
+        let mut center = false;
+
+        theme::section(ui, "Text", |ui| {
+            ui.add(egui::TextEdit::singleline(&mut layer.text).desired_width(f32::INFINITY));
+            theme::property_row(ui, "Colour", |ui| {
                 egui::color_picker::color_edit_button_srgba(
                     ui,
                     &mut layer.color,
                     egui::color_picker::Alpha::Opaque,
                 );
-                ComboBox::from_id_salt(("justify", index))
-                    .selected_text(layer.justify.label())
-                    .width(70.0)
-                    .show_ui(ui, |ui| {
-                        for justify in Justify::ALL {
-                            ui.selectable_value(&mut layer.justify, justify, justify.label());
-                        }
-                    });
-                ui.checkbox(&mut layer.vertical_center, "V-center");
-
-                if ui
-                    .small_button("Center")
-                    .on_hover_text("Move this text to the middle of the screen")
-                    .clicked()
-                {
-                    centered = Some(index);
-                }
-
-                if ui
-                    .small_button("Remove")
-                    .on_hover_text("Remove this text")
-                    .clicked()
-                {
-                    removed = Some(index);
-                }
             });
-        }
-
-        if let Some(index) = removed {
-            self.layers.remove(index);
-            self.selected_layer = None;
-        }
-
-        if let Some(index) = centered {
-            self.center_layers(built, index..=index);
-        }
-
-        let mut add_clicked = false;
-
-        ui.horizontal(|ui| {
-            add_clicked = ui.button("Add text").clicked();
-
-            if ui
-                .button("Center all")
-                .on_hover_text(
-                    "Move every text to the middle of the screen, e.g. after changing device",
-                )
-                .clicked()
-            {
-                self.center_layers(built, 0..=self.layers.len().saturating_sub(1));
-            }
         });
 
-        if add_clicked {
-            let template = self.layers.last().cloned();
-            let ink = screen_colors(&self.device_id).1;
-            let (width, height) = self
-                .device()
-                .map_or((454, 454), |device| (device.width, device.height));
-            self.layers.push(TextLayer {
-                y: height as i32 * 3 / 4,
-                x: width as i32 / 2,
-                ..template.unwrap_or(TextLayer {
-                    text: "123".to_owned(),
-                    x: 0,
-                    y: 0,
-                    color: ink,
-                    justify: Justify::Center,
-                    vertical_center: true,
-                })
+        theme::section(ui, "Position", |ui| {
+            theme::property_row(ui, "Point", |ui| {
+                ui.add(egui::DragValue::new(&mut layer.x).prefix("x "));
+                ui.add(egui::DragValue::new(&mut layer.y).prefix("y "));
             });
-            self.selected_layer = Some(self.layers.len() - 1);
+            theme::property_row(ui, "Alignment", |ui| {
+                let options = Justify::ALL.map(|justify| (justify, justify.label()));
+                theme::segmented(ui, &mut layer.justify, &options);
+            });
+            theme::property_row(ui, "", |ui| {
+                ui.checkbox(&mut layer.vertical_center, "Center vertically on y")
+                    .on_hover_text("Like Graphics.TEXT_JUSTIFY_VCENTER");
+            });
+            theme::property_row(ui, "", |ui| {
+                center = ui
+                    .button("Center on Screen")
+                    .on_hover_text("Move this text to the middle of the screen")
+                    .clicked();
+            });
+        });
+
+        if center {
+            self.center_layers(built, index..=index);
         }
     }
 
@@ -1039,6 +1187,26 @@ mod tests {
         assert_eq!(inside.alpha(), 0);
         assert_eq!(bezel.alpha(), 255);
         assert!(frame.width() as f32 / PLAYDATE_ART_SCALE > 400.0 + PLAYDATE_SCREEN_OFFSET.x);
+    }
+
+    #[test]
+    fn zooming_by_hand_stops_fitting_and_stays_in_range() {
+        let mut preview = DevicePreview::new(DeviceSource::GenericScreens);
+
+        preview.zoom_in();
+
+        assert!(!preview.fit_to_view);
+        assert_eq!(preview.zoom, ZOOM_STEP);
+
+        for _ in 0..50 {
+            preview.zoom_out();
+        }
+
+        assert_eq!(preview.zoom, MIN_ZOOM);
+
+        preview.zoom_to_fit();
+
+        assert!(preview.fit_to_view);
     }
 
     #[test]

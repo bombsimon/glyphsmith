@@ -48,16 +48,16 @@ glyphsmith                    # start with an empty project
 glyphsmith heart_rate.sbf     # open a project
 ```
 
-- **Font** (left): choose the target, add installed fonts or font files, then
-  set the size, characters, line height, stroke and spacing. The first font is
-  the main font, the rest are fallbacks or icon sources.
-- **Preview** (middle): choose a screen and drag text around it. Add more
-  lines with their own colour and alignment, and set a background colour or
-  image. **Devices…** picks where watch screens come from.
-- **Glyphs** (right): the exported page. Pick a glyph to nudge its position
-  and advance, or to draw it from another font.
-- **Export** writes the target's files. **Save** writes `.sbf`, or the
-  readable form when the file name ends in `.toml`.
+- **Toolbar**: pick the screen to preview on, zoom, and export.
+- **Sidebar** (left): where devices come from and the background, the texts
+  on the screen, every glyph, and the exported page.
+- **Preview** (middle): drag texts around the screen.
+- **Inspector** (right): the font, the selected glyph or the selected text.
+  Font sets the target, fonts, size, characters, stroke and spacing. The
+  first font is the main font, the rest are fallbacks or icon sources. Glyph
+  nudges a glyph or draws it from another font. Selecting something shows it.
+- **File** menu: New, Open, Save (`.sbf`, or the readable form when the file
+  name ends in `.toml`) and Export, which writes the target's files.
 
 ## Command line
 

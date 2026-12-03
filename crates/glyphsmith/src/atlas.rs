@@ -1,12 +1,17 @@
 //! The built font page, as the texture the preview draws from and as a panel to pick glyphs.
 
 use egui::{
-    Color32, ColorImage, Rect, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, pos2,
-    vec2,
+    Align2, Color32, ColorImage, Rect, Response, Sense, Stroke, StrokeKind, TextureHandle,
+    TextureOptions, Ui, Vec2, pos2, vec2,
 };
 use glyphsmith_core::bmfont::BitmapFont;
 
-const SELECTION_COLOR: Color32 = Color32::from_rgb(240, 190, 60);
+use crate::text_input::describe_character;
+use crate::theme;
+
+/// Room for a glyph in the sidebar's grid, about the size of a large icon.
+pub const GLYPH_TILE_SIZE: f32 = 44.0;
+const GLYPH_TILE_INSET: f32 = 6.0;
 
 /// A built font and its page uploaded as a texture.
 pub struct BuiltFont {
@@ -68,18 +73,87 @@ impl BuiltFont {
             painter.rect_stroke(
                 glyph_rect(glyph.x, glyph.y, glyph.width, glyph.height),
                 0.0,
-                Stroke::new(1.0, SELECTION_COLOR),
+                Stroke::new(1.5, theme::accent_color(ui)),
                 StrokeKind::Outside,
             );
         }
 
-        ui.label(format!(
-            "{} × {} px · {} glyphs · line height {} · base {}",
-            font.page.width,
-            font.page.height,
-            font.glyphs.len(),
-            font.line_height,
-            font.base
-        ));
+        theme::caption(
+            ui,
+            format!(
+                "{} × {} px, {} glyphs, line height {}, base {}",
+                font.page.width,
+                font.page.height,
+                font.glyphs.len(),
+                font.line_height,
+                font.base
+            ),
+        );
+    }
+
+    /// One glyph drawn from the page and scaled to fit a tile, for picking it from a grid.
+    pub fn glyph_tile(&self, ui: &mut Ui, letter: char, selected: bool, patched: bool) -> Response {
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(GLYPH_TILE_SIZE), Sense::click());
+        let visuals = ui.visuals();
+        let fill = if selected {
+            visuals.selection.bg_fill
+        } else if response.hovered() {
+            visuals.widgets.hovered.weak_bg_fill
+        } else {
+            visuals.extreme_bg_color
+        };
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 6.0, fill);
+        let text_color = visuals.text_color();
+
+        match self
+            .font
+            .glyph(letter)
+            .filter(|glyph| glyph.width > 0 && glyph.height > 0)
+        {
+            Some(glyph) => {
+                let page_size = vec2(self.font.page.width as f32, self.font.page.height as f32);
+                let glyph_size = vec2(glyph.width as f32, glyph.height as f32);
+                let room = rect.shrink(GLYPH_TILE_INSET).size();
+                // Small glyphs stay pixel sharp at whole multiples, large ones shrink to fit.
+                let fit = (room.x / glyph_size.x).min(room.y / glyph_size.y);
+                let scale = if fit >= 1.0 { fit.floor() } else { fit };
+                let uv = Rect::from_min_size(
+                    (vec2(glyph.x as f32, glyph.y as f32) / page_size).to_pos2(),
+                    glyph_size / page_size,
+                );
+                painter.image(
+                    self.texture.id(),
+                    Rect::from_center_size(rect.center(), glyph_size * scale),
+                    uv,
+                    text_color,
+                );
+            }
+            None => {
+                painter.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    describe_character(letter),
+                    egui::FontId::proportional(10.0),
+                    theme::secondary_text_color(ui),
+                );
+            }
+        }
+
+        if patched {
+            painter.circle_filled(
+                rect.right_top() + vec2(-6.0, 6.0),
+                2.5,
+                theme::accent_color(ui),
+            );
+        }
+
+        let description = describe_character(letter);
+
+        response.on_hover_text(if patched {
+            format!("{description}, drawn from another font")
+        } else {
+            description
+        })
     }
 }

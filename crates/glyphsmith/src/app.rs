@@ -1,10 +1,9 @@
 //! The studio window: font settings, device preview and glyphs side by side.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 
-use egui::{
-    Color32, Key, KeyboardShortcut, Modifiers, ScrollArea, Ui, Vec2, ViewportCommand, vec2,
-};
+use egui::{Frame, Id, Margin, RichText, ScrollArea, Sense, Ui, Vec2, ViewportCommand};
 use glyphsmith_core::bmfont::BitmapFontBuilder;
 use glyphsmith_core::device::DeviceSource;
 use glyphsmith_core::fonts_xml::Change;
@@ -16,20 +15,41 @@ use crate::atlas::BuiltFont;
 use crate::document::{Document, export_font};
 use crate::font_panel::FontPanel;
 use crate::glyph_panel::GlyphPanel;
+use crate::menu::{Command, Menu};
 use crate::preview::DevicePreview;
+use crate::theme;
 
-const SAVE_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
-const OPEN_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
-const EXPORT_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::E);
-/// Room kept below the preview for the list of text layers.
-const LAYER_LIST_HEIGHT: f32 = 140.0;
-const SCROLL_BAR_ALLOWANCE: f32 = 12.0;
+/// The height of the macOS title bar, which the toolbar sits under in the same colour.
+const TITLE_BAR_HEIGHT: f32 = if cfg!(target_os = "macos") { 28.0 } else { 0.0 };
+const TOOLBAR_HEIGHT: f32 = 44.0;
+/// Space kept around the device when it is fitted to the window.
+const CANVAS_PADDING: f32 = 32.0;
 /// Enough characters of a project to show off the font when it is opened.
 const PREVIEW_TEXT_LENGTH: usize = 8;
 
 enum Status {
     Info(String),
     Error(String),
+}
+
+/// What the inspector on the right shows, like the tabs of an inspector in Xcode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InspectorTab {
+    Font,
+    Glyph,
+    Text,
+}
+
+impl InspectorTab {
+    const ALL: [Self; 3] = [Self::Font, Self::Glyph, Self::Text];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Font => "Font",
+            Self::Glyph => "Glyph",
+            Self::Text => "Text",
+        }
+    }
 }
 
 pub struct StudioApp {
@@ -44,10 +64,17 @@ pub struct StudioApp {
     glyph_panel: GlyphPanel,
     status: Option<Status>,
     shown_title: String,
+    menu: Menu,
+    inspector_tab: InspectorTab,
 }
 
 impl StudioApp {
-    pub fn new(project_path: Option<PathBuf>, device_source: DeviceSource) -> Self {
+    pub fn new(
+        context: &egui::Context,
+        project_path: Option<PathBuf>,
+        device_source: DeviceSource,
+    ) -> Self {
+        theme::install(context);
         let mut app = Self {
             document: Document::new(),
             built: None,
@@ -59,6 +86,8 @@ impl StudioApp {
             glyph_panel: GlyphPanel::new(),
             status: None,
             shown_title: String::new(),
+            menu: Menu::install(context),
+            inspector_tab: InspectorTab::Font,
         };
 
         match project_path {
@@ -219,25 +248,18 @@ impl StudioApp {
         }
     }
 
-    fn handle_shortcuts(&mut self, ui: &Ui) {
-        let (save, open, export) = ui.input_mut(|input| {
-            (
-                input.consume_shortcut(&SAVE_SHORTCUT),
-                input.consume_shortcut(&OPEN_SHORTCUT),
-                input.consume_shortcut(&EXPORT_SHORTCUT),
-            )
-        });
-
-        if save {
-            self.save();
-        }
-
-        if open {
-            self.open();
-        }
-
-        if export {
-            self.export();
+    fn run(&mut self, command: Command, ui: &Ui) {
+        match command {
+            Command::New => self.new_document(),
+            Command::Open => self.open(),
+            Command::Save => self.save(),
+            Command::SaveAs => self.save_as(),
+            Command::Export => self.export(),
+            Command::ZoomIn => self.preview.zoom_in(),
+            Command::ZoomOut => self.preview.zoom_out(),
+            Command::ActualSize => self.preview.actual_size(),
+            Command::ZoomToFit => self.preview.zoom_to_fit(),
+            Command::Quit => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
         }
     }
 
@@ -251,37 +273,99 @@ impl StudioApp {
         }
     }
 
-    fn toolbar(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            if ui.button("New").clicked() {
-                self.new_document();
-            }
+    /// The device picker on the left, and zoom and export on the right.
+    fn toolbar(&mut self, ui: &mut Ui) -> Option<Command> {
+        // Empty parts of the toolbar move the window, like the title bar above it.
+        let background = ui.interact(
+            ui.max_rect(),
+            Id::unique("toolbar-drag"),
+            Sense::click_and_drag(),
+        );
 
-            if ui.button("Open…").on_hover_text("⌘O").clicked() {
-                self.open();
-            }
+        if background.drag_started() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        }
 
-            if ui.button("Save").on_hover_text("⌘S").clicked() {
-                self.save();
-            }
+        if background.double_clicked() {
+            let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
+            ui.ctx()
+                .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+        }
 
-            if ui.button("Save as…").clicked() {
-                self.save_as();
-            }
+        let export_hint = format!(
+            "Write the font for {} (⌘E)",
+            ExportTarget::of(&self.document.project).label()
+        );
+        // Both sides change the preview, one after the other.
+        let preview = RefCell::new(&mut self.preview);
+        let menu = &self.menu;
 
-            ui.separator();
+        ui.add_space((TOOLBAR_HEIGHT - ui.spacing().interact_size.y) / 2.0);
+        let (menu_command, export_clicked) = egui::Sides::new().show(
+            ui,
+            |ui| {
+                let command = menu.toolbar_button(ui);
+                preview.borrow_mut().device_picker(ui);
 
-            if ui
-                .button("Export .fnt + .png…")
-                .on_hover_text("⌘E")
-                .clicked()
-            {
-                self.export();
-            }
+                command
+            },
+            |ui| {
+                let clicked = ui
+                    .add(theme::primary_button(ui, "Export…"))
+                    .on_hover_text(export_hint)
+                    .clicked();
+                ui.add_space(16.0);
+                preview.borrow_mut().zoom_controls(ui);
 
-            ui.separator();
-            ui.label(self.document.title());
+                clicked
+            },
+        );
+
+        menu_command.or(export_clicked.then_some(Command::Export))
+    }
+
+    fn navigator(&mut self, ui: &mut Ui) {
+        theme::section(ui, "Screen", |ui| self.preview.screen_settings(ui));
+        theme::section(ui, "Texts", |ui| {
+            self.preview.text_list(ui, self.built.as_ref());
         });
+        theme::section(ui, "Glyphs", |ui| {
+            self.glyph_panel
+                .grid(ui, &self.document.project, self.built.as_ref());
+        });
+
+        if let Some(built) = &self.built {
+            theme::section(ui, "Page", |ui| {
+                built.page_view(ui, &mut self.glyph_panel.selected);
+            });
+        }
+    }
+
+    /// The tabs and the settings of the chosen one, returning whether the project changed.
+    fn inspector(&mut self, ui: &mut Ui) -> bool {
+        let tabs = InspectorTab::ALL.map(|tab| (tab, tab.label()));
+        theme::segmented(ui, &mut self.inspector_tab, &tabs);
+        ui.add_space(4.0);
+
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| match self.inspector_tab {
+                InspectorTab::Font => self.font_panel.ui(
+                    ui,
+                    &mut self.document.project,
+                    self.preview.reference_screen().as_ref(),
+                ),
+                InspectorTab::Glyph => {
+                    self.glyph_panel
+                        .inspector(ui, &mut self.document.project, self.built.as_ref())
+                }
+                InspectorTab::Text => {
+                    self.preview.text_inspector(ui, self.built.as_ref());
+
+                    false
+                }
+            })
+            .inner
     }
 
     fn status_bar(&self, ui: &mut Ui) {
@@ -296,23 +380,25 @@ impl StudioApp {
             &self.preview.error,
         ];
 
+        let small = |text: &str| RichText::new(text).small();
+
         for error in errors.into_iter().flatten() {
-            ui.colored_label(ui.visuals().error_fg_color, error);
+            ui.colored_label(ui.visuals().error_fg_color, small(error));
         }
 
         for warning in warnings {
-            ui.colored_label(ui.visuals().warn_fg_color, warning);
+            ui.colored_label(ui.visuals().warn_fg_color, small(warning));
         }
 
         match &self.status {
             Some(Status::Info(message)) => {
-                ui.label(message);
+                ui.colored_label(theme::secondary_text_color(ui), small(message));
             }
             Some(Status::Error(message)) => {
-                ui.colored_label(ui.visuals().error_fg_color, message);
+                ui.colored_label(ui.visuals().error_fg_color, small(message));
             }
             None => {
-                ui.colored_label(Color32::GRAY, "Ready");
+                ui.colored_label(theme::secondary_text_color(ui), small("Ready"));
             }
         }
     }
@@ -327,7 +413,9 @@ impl eframe::App for StudioApp {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        self.handle_shortcuts(ui);
+        for command in self.menu.take_commands(ui) {
+            self.run(command, ui);
+        }
 
         if self.needs_rebuild || self.preview.reference_screen() != self.built_for_screen {
             self.rebuild(ui);
@@ -335,56 +423,72 @@ impl eframe::App for StudioApp {
 
         self.update_title(ui);
 
-        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-
-        let mut project_changed = false;
-
-        egui::Panel::left("font")
-            .default_size(280.0)
-            .show(ui, |ui| {
-                ScrollArea::vertical().show(ui, |ui| {
-                    project_changed |= self.font_panel.ui(
-                        ui,
-                        &mut self.document.project,
-                        self.preview.reference_screen().as_ref(),
-                    );
-                });
-            });
-
-        egui::Panel::right("glyphs")
-            .default_size(300.0)
-            .show(ui, |ui| {
-                ScrollArea::vertical().show(ui, |ui| {
-                    ui.heading("Page");
-
-                    if let Some(built) = &self.built {
-                        built.page_view(ui, &mut self.glyph_panel.selected);
-                    }
-
-                    ui.separator();
-                    project_changed |=
-                        self.glyph_panel
-                            .ui(ui, &mut self.document.project, self.built.as_ref());
-                });
-            });
-
-        egui::CentralPanel::default().show(ui, |ui| {
-            self.preview.toolbar(ui);
-            ui.separator();
-            let preview_size = ui.available_size() - vec2(0.0, LAYER_LIST_HEIGHT);
-            // Scroll bars would otherwise appear at exactly the fitted size.
-            self.preview
-                .fit_zoom(ui, preview_size - Vec2::splat(SCROLL_BAR_ALLOWANCE));
-            ScrollArea::both()
-                .id_salt("preview")
-                .max_height(preview_size.y)
-                .show(ui, |ui| self.preview.canvas(ui, self.built.as_ref()));
-            ui.separator();
-            ScrollArea::vertical()
-                .id_salt("layers")
-                .show(ui, |ui| self.preview.layer_list(ui, self.built.as_ref()));
+        let panel_frame = Frame::side_top_panel(ui.style());
+        let toolbar_frame = panel_frame.inner_margin(Margin {
+            left: 12,
+            right: 12,
+            top: TITLE_BAR_HEIGHT as i8,
+            bottom: 0,
         });
+        let toolbar_command = egui::Panel::top("toolbar")
+            .exact_size(TITLE_BAR_HEIGHT + TOOLBAR_HEIGHT)
+            .frame(toolbar_frame)
+            .show(ui, |ui| self.toolbar(ui))
+            .inner;
+
+        if let Some(command) = toolbar_command {
+            self.run(command, ui);
+        }
+
+        egui::Panel::bottom("status")
+            .frame(panel_frame.inner_margin(Margin::symmetric(12, 4)))
+            .show(ui, |ui| ui.horizontal_wrapped(|ui| self.status_bar(ui)));
+
+        let glyph_before = self.glyph_panel.selected;
+        let layer_before = self.preview.selected_layer();
+        let sidebar_frame = panel_frame.inner_margin(theme::SIDEBAR_MARGIN);
+
+        egui::Panel::left("navigator")
+            .default_size(280.0)
+            .min_size(240.0)
+            .max_size(440.0)
+            .frame(sidebar_frame)
+            .show(ui, |ui| {
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.navigator(ui));
+            });
+
+        let mut project_changed = egui::Panel::right("inspector")
+            .default_size(320.0)
+            .min_size(300.0)
+            .max_size(480.0)
+            .frame(sidebar_frame)
+            .show(ui, |ui| self.inspector(ui))
+            .inner;
+
+        egui::CentralPanel::default()
+            .frame(Frame::NONE.fill(theme::canvas_color(ui)))
+            .show(ui, |ui| {
+                let available = ui.available_size() - Vec2::splat(2.0 * CANVAS_PADDING);
+                self.preview.fit_zoom(ui, available);
+                ScrollArea::both()
+                    .id_salt("preview")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.preview.canvas(ui, self.built.as_ref()));
+            });
+
+        // Picking something shows its settings, like selecting a layer in a design app.
+        if self.glyph_panel.selected != glyph_before && self.glyph_panel.selected.is_some() {
+            self.inspector_tab = InspectorTab::Glyph;
+            ui.ctx().request_repaint();
+        }
+
+        if self.preview.selected_layer() != layer_before && self.preview.selected_layer().is_some()
+        {
+            self.inspector_tab = InspectorTab::Text;
+            ui.ctx().request_repaint();
+        }
 
         if let Some(target) = self.preview.take_picked_target()
             && ExportTarget::of(&self.document.project) != target
