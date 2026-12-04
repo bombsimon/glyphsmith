@@ -206,13 +206,15 @@ impl BitmapFont {
 
         for (pixel, value) in pixmap
             .data_mut()
-            .chunks_exact_mut(4)
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
             .zip(&self.page.brightness)
         {
             // Pixmaps hold premultiplied colour, so white at a given alpha is that alpha in every
             // channel.
             let alpha = if opaque { 255 } else { *value };
-            pixel.copy_from_slice(&[*value, *value, *value, alpha]);
+            *pixel = [*value, *value, *value, alpha];
         }
 
         pixmap

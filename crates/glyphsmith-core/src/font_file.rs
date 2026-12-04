@@ -52,7 +52,12 @@ pub fn extract_face(data: &[u8], index: u32) -> Result<Vec<u8>, FontFileError> {
     font.resize(OFFSET_TABLE_LENGTH + table_count * TABLE_RECORD_LENGTH, 0);
     let mut head_offset = None;
 
-    for (table_index, record) in records.chunks_exact(TABLE_RECORD_LENGTH).enumerate() {
+    for (table_index, record) in records
+        .as_chunks::<TABLE_RECORD_LENGTH>()
+        .0
+        .iter()
+        .enumerate()
+    {
         let source_offset = read_u32(record, 8)? as usize;
         let length = read_u32(record, 12)? as usize;
         let table = slice(data, source_offset, length)?;
