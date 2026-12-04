@@ -762,16 +762,10 @@ impl DevicePreview {
             }
         }
 
-        match &device_art {
-            Some(texture) => {
-                painter.image(texture.id(), art_rect, full_uv, Color32::WHITE);
-            }
-            None => Self::paint_bare_screen_mask(
-                &painter,
-                &mapping,
-                device.shape,
-                self.canvas_color(ui),
-            ),
+        Self::paint_round_screen_mask(&painter, &mapping, device.shape, self.canvas_color(ui));
+
+        if let Some(texture) = &device_art {
+            painter.image(texture.id(), art_rect, full_uv, Color32::WHITE);
         }
 
         if let Some(built) = built {
@@ -810,8 +804,9 @@ impl DevicePreview {
         }
     }
 
-    /// Covers the corners of a round screen when there is no device artwork to do it.
-    fn paint_bare_screen_mask(
+    /// Covers the corners of a round screen, which device artwork may leave see-through once
+    /// its white surround is cleared.
+    fn paint_round_screen_mask(
         painter: &egui::Painter,
         mapping: &ScreenMapping,
         shape: ScreenShape,
