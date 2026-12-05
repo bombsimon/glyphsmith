@@ -1,24 +1,27 @@
 //! The studio window: font settings, device preview and glyphs side by side.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::fmt::Write;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread;
 
-use egui::{
-    Frame, Id, Margin, RichText, ScrollArea, Sense, ThemePreference, Ui, Vec2, ViewportCommand,
+use eframe::egui::{
+    self, Frame, Id, Margin, RichText, ScrollArea, Sense, ThemePreference, Ui, Vec2,
+    ViewportCommand,
 };
-use glyphsmith_core::bmfont::BitmapFontBuilder;
+use glyphsmith_core::bmfont::{BitmapFont, BitmapFontBuilder};
 use glyphsmith_core::device::DeviceSource;
-use glyphsmith_core::export::{
-    Export, ScreenExport, export_font, export_for_screens, resource_folder,
-};
-use glyphsmith_core::fonts_xml::Change;
-use glyphsmith_core::sbf::ReferenceScreen;
+use glyphsmith_core::export::{Export, ScreenExport, export_all, resource_folder};
+use glyphsmith_core::sbf::{Project, ReferenceScreen};
 use glyphsmith_core::screen_scale::{reference_screen, scale_for_screen};
 use glyphsmith_core::target::ExportTarget;
 
 use crate::atlas::BuiltFont;
 use crate::command_line_tool;
 use crate::document::Document;
+use crate::font_names::FontNames;
 use crate::font_panel::FontPanel;
 use crate::glyph_panel::GlyphPanel;
 use crate::menu::{Command, Menu};
@@ -59,13 +62,27 @@ impl InspectorTab {
     }
 }
 
+/// The project as built for a screen, or as it is when it doesn't scale.
+fn project_for_screen<'a>(
+    project: &'a Project,
+    screen: Option<&ReferenceScreen>,
+) -> Cow<'a, Project> {
+    match screen {
+        Some(screen) => Cow::Owned(scale_for_screen(project, screen)),
+        None => Cow::Borrowed(project),
+    }
+}
+
 pub struct StudioApp {
     document: Document,
     built: Option<BuiltFont>,
     build_error: Option<String>,
     needs_rebuild: bool,
+    /// A build running in the background, as large fonts take long enough to stutter typing.
+    running_build: Option<Receiver<Result<BitmapFont, String>>>,
     /// The screen the current font was built for, so a new device size rebuilds it.
     built_for_screen: Option<ReferenceScreen>,
+    font_names: FontNames,
     preview: DevicePreview,
     font_panel: FontPanel,
     glyph_panel: GlyphPanel,
@@ -91,7 +108,9 @@ impl StudioApp {
             built: None,
             build_error: None,
             needs_rebuild: true,
+            running_build: None,
             built_for_screen: None,
+            font_names: FontNames::default(),
             preview: DevicePreview::new(device_source, canvas),
             font_panel: FontPanel::new(),
             glyph_panel: GlyphPanel::new(),
@@ -104,7 +123,7 @@ impl StudioApp {
         app.menu.show_appearance(appearance);
 
         match project_path {
-            Some(path) => app.open_path(path),
+            Some(path) => app.open_path(&path),
             None => app.reset_preview_text(),
         }
 
@@ -115,16 +134,14 @@ impl StudioApp {
         let text: String = self
             .document
             .project
-            .text
-            .chars()
-            .filter(|letter| !letter.is_control())
+            .characters()
             .take(PREVIEW_TEXT_LENGTH)
             .collect();
         self.preview.reset_layers(&text);
     }
 
-    fn open_path(&mut self, path: PathBuf) {
-        match Document::open(&path) {
+    fn open_path(&mut self, path: &Path) {
+        match Document::open(path) {
             Ok(document) => {
                 self.document = document;
                 self.needs_rebuild = true;
@@ -138,9 +155,10 @@ impl StudioApp {
                 {
                     self.status = Some(Status::Warning(format!(
                         "{opened}. It was designed for {}, which isn't in the device list, \
-                         so a {}×{} screen stands in. Install it with the Connect IQ SDK \
+                         so a {} screen stands in. Install it with the Connect IQ SDK \
                          Manager or choose another device folder.",
-                        reference.device, reference.width, reference.height
+                        reference.device,
+                        reference.size_label()
                     )));
                 }
 
@@ -184,13 +202,13 @@ impl StudioApp {
                 .add_filter("snowb project", &["sbf", "toml"])
                 .pick_file()
         {
-            self.open_path(path);
+            self.open_path(&path);
         }
     }
 
     fn save(&mut self) {
         match self.document.path.clone() {
-            Some(path) => self.save_to(path),
+            Some(path) => self.save_to(&path),
             None => self.save_as(),
         }
     }
@@ -202,24 +220,18 @@ impl StudioApp {
             .set_file_name(format!("{}.sbf", self.document.export_stem()))
             .save_file()
         {
-            self.save_to(path);
+            self.save_to(&path);
         }
     }
 
-    fn save_to(&mut self, path: PathBuf) {
-        self.status = Some(match self.document.save_as(&path) {
+    fn save_to(&mut self, path: &Path) {
+        self.status = Some(match self.document.save_as(path) {
             Ok(()) => Status::Info(format!("Saved {}", path.display())),
             Err(error) => Status::Error(format!("Could not save: {error:#}")),
         });
     }
 
     fn export(&mut self) {
-        let Some(built) = &self.built else {
-            self.status = Some(Status::Error("Nothing to export yet".to_owned()));
-
-            return;
-        };
-
         let Some(path) = rfd::FileDialog::new()
             .add_filter("BMFont", &["fnt"])
             .set_file_name(format!("{}.fnt", self.document.export_stem()))
@@ -228,9 +240,15 @@ impl StudioApp {
             return;
         };
 
+        // Built again here, as the preview's font may still be catching up with an edit.
         let project = &self.document.project;
-        let exported = export_font(&built.font, &project.text, &path, None)
-            .and_then(|export| Ok((export, export_for_screens(project, &path, None)?)));
+        let screen = self.preview.reference_screen();
+        let exported = BitmapFontBuilder::new(&project_for_screen(project, screen.as_ref()))
+            .build()
+            .map_err(|error| error.to_string())
+            .and_then(|font| {
+                export_all(&font, project, &path, None).map_err(|error| error.to_string())
+            });
 
         self.status = Some(match exported {
             Ok((export, screens)) => export_status(&export, &screens),
@@ -238,22 +256,54 @@ impl StudioApp {
         });
     }
 
-    fn rebuild(&mut self, ui: &Ui) {
+    /// Starts building the font in the background, unless a build is already running.
+    fn start_build(&mut self, ui: &Ui) {
+        if self.running_build.is_some() {
+            return;
+        }
+
         self.needs_rebuild = false;
         self.built_for_screen = self.preview.reference_screen();
-        let project = match &self.built_for_screen {
-            Some(screen) => scale_for_screen(&self.document.project, screen),
-            None => self.document.project.clone(),
+        let project =
+            project_for_screen(&self.document.project, self.built_for_screen.as_ref()).into_owned();
+        let (sender, receiver) = channel();
+        let context = ui.ctx().clone();
+
+        thread::spawn(move || {
+            let font = BitmapFontBuilder::new(&project)
+                .build()
+                .map_err(|error| error.to_string());
+            let _ = sender.send(font);
+            context.request_repaint();
+        });
+
+        self.running_build = Some(receiver);
+    }
+
+    /// Shows a finished build, keeping the previous font on screen until then.
+    fn finish_build(&mut self, ui: &Ui) {
+        let Some(result) = self
+            .running_build
+            .as_ref()
+            .and_then(|receiver| receiver.try_recv().ok())
+        else {
+            return;
         };
 
-        match BitmapFontBuilder::new(&project).build() {
+        self.running_build = None;
+
+        match result {
             Ok(font) => {
-                self.built = Some(BuiltFont::new(ui, font));
+                match &mut self.built {
+                    Some(built) => built.replace(font),
+                    None => self.built = Some(BuiltFont::new(ui, font)),
+                }
+
                 self.build_error = None;
             }
             Err(error) => {
                 self.built = None;
-                self.build_error = Some(error.to_string());
+                self.build_error = Some(error);
             }
         }
     }
@@ -277,8 +327,8 @@ impl StudioApp {
 
     fn install_command_line_tool(&mut self) {
         self.status = Some(match command_line_tool::install() {
-            Ok(installed) if installed.needs_attention() => Status::Warning(installed.message()),
-            Ok(installed) => Status::Info(installed.message()),
+            Ok(installed) if installed.needs_attention() => Status::Warning(installed.to_string()),
+            Ok(installed) => Status::Info(installed.to_string()),
             Err(error) => Status::Error(format!(
                 "Could not install the command line tool: {error:#}"
             )),
@@ -326,14 +376,13 @@ impl StudioApp {
         );
         // Both sides change the preview, one after the other.
         let preview = RefCell::new(&mut self.preview);
-        let menu = &self.menu;
         let appearance = self.appearance;
 
         ui.add_space((TOOLBAR_HEIGHT - ui.spacing().interact_size.y) / 2.0);
         let (menu_command, export_clicked) = egui::Sides::new().show(
             ui,
             |ui| {
-                let command = menu.toolbar_button(ui, appearance);
+                let command = Menu::toolbar_button(ui, appearance);
                 preview.borrow_mut().device_picker(ui);
 
                 command
@@ -376,6 +425,8 @@ impl StudioApp {
         theme::segmented(ui, &mut self.inspector_tab, &tabs);
         ui.add_space(4.0);
 
+        let font_names = self.font_names.of(&self.document.project);
+
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| match self.inspector_tab {
@@ -386,15 +437,18 @@ impl StudioApp {
                     self.font_panel.ui(
                         ui,
                         &mut self.document.project,
+                        font_names,
                         self.preview.reference_screen().as_ref(),
                         design_screen_installed,
-                        &self.preview.screen_sizes(),
+                        self.preview.screen_sizes(),
                     )
                 }
-                InspectorTab::Glyph => {
-                    self.glyph_panel
-                        .inspector(ui, &mut self.document.project, self.built.as_ref())
-                }
+                InspectorTab::Glyph => self.glyph_panel.inspector(
+                    ui,
+                    &mut self.document.project,
+                    font_names,
+                    self.built.as_ref(),
+                ),
                 InspectorTab::Text => {
                     self.preview.text_inspector(ui, self.built.as_ref());
 
@@ -452,10 +506,8 @@ fn export_status(export: &Export, screens: &[ScreenExport]) -> Status {
         .collect();
     let mut message = format!("Exported {}", written.join(" and "));
 
-    match &export.fonts_xml {
-        Some((Change::Added, id)) => message += &format!(", added {id} to fonts.xml"),
-        Some((Change::Updated, id)) => message += &format!(", updated {id} in fonts.xml"),
-        Some((Change::Unchanged, _)) | None => {}
+    if let Some(summary) = export.fonts_xml_summary() {
+        let _ = write!(message, ", {summary}");
     }
 
     if !screens.is_empty() {
@@ -463,13 +515,13 @@ fn export_status(export: &Export, screens: &[ScreenExport]) -> Status {
             .iter()
             .map(|screen| resource_folder(&screen.screen))
             .collect();
-        message += &format!(", and the same for {}", folders.join(", "));
+        let _ = write!(message, ", and the same for {}", folders.join(", "));
     }
 
     let warned: Vec<String> = screens
         .iter()
         .filter(|screen| !screen.warnings.is_empty())
-        .map(|screen| format!("{}×{}", screen.screen.width, screen.screen.height))
+        .map(|screen| screen.screen.size_label())
         .collect();
 
     if warned.is_empty() {
@@ -496,8 +548,10 @@ impl eframe::App for StudioApp {
             self.run(command, ui);
         }
 
+        self.finish_build(ui);
+
         if self.needs_rebuild || self.preview.reference_screen() != self.built_for_screen {
-            self.rebuild(ui);
+            self.start_build(ui);
         }
 
         self.update_title(ui);

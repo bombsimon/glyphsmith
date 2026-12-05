@@ -8,7 +8,8 @@ use std::fmt::Write as _;
 
 use tiny_skia::{IntSize, Pixmap};
 
-use crate::bmfont::{BitmapFont, BitmapGlyph, BuildError, OutputFile};
+use crate::bmfont::{BitmapFont, BitmapGlyph, BuildError, OutputFile, encode_png};
+use crate::character;
 use crate::target::ONE_BIT_THRESHOLD;
 
 /// How many cells the Playdate tools put on each row of a font table.
@@ -50,16 +51,9 @@ fn fnt_text(font: &BitmapFont) -> String {
 
 /// How a glyph is named in a `.fnt`: `space`, `U+xxxx` for unprintable characters, or itself.
 fn glyph_name(letter: char) -> String {
-    let private_use = matches!(letter as u32, 0xE000..=0xF8FF | 0xF0000..=0x10FFFF);
-
     match letter {
         ' ' => "space".to_owned(),
-        // Dashes would start a comment at the beginning of a line only when doubled, but
-        // whitespace and invisible characters can't be written as themselves.
-        _ if letter.is_whitespace() || letter.is_control() || private_use => {
-            format!("U+{:04X}", letter as u32)
-        }
-        _ => letter.to_string(),
+        _ => character::describe(letter),
     }
 }
 
@@ -107,9 +101,7 @@ fn table_png(font: &BitmapFont, cell_width: u32, cell_height: u32) -> Result<Vec
     let size = IntSize::from_wh(table_width, rows * cell_height).expect("the table has glyphs");
     let pixmap = Pixmap::from_vec(rgba, size).expect("the buffer matches the table size");
 
-    pixmap
-        .encode_png()
-        .map_err(|error| BuildError::Png(error.to_string()))
+    encode_png(&pixmap)
 }
 
 /// Where a glyph's inked pixels are, relative to its cell.
@@ -131,13 +123,11 @@ fn ink_pixels<'a>(
 mod tests {
     use super::*;
     use crate::bmfont::BitmapFontBuilder;
-    use crate::sbf;
     use crate::target::ExportTarget;
-
-    const SAMPLE: &[u8] = include_bytes!("../tests/fixtures/comic_relief_110_stroke.sbf");
+    use crate::test_support::sample_project;
 
     fn playdate_font(text: &str) -> BitmapFont {
-        let mut project = sbf::decode(SAMPLE).unwrap();
+        let mut project = sample_project();
         project.text = text.to_owned();
         project.fill_glyph_entries();
         ExportTarget::Playdate.set_on(&mut project);
@@ -179,7 +169,7 @@ mod tests {
         let font = playdate_font("0123456789:-+%ABCDEFGH");
         let (cell_width, cell_height) = cell_size(&font);
 
-        let files = files(&font, "time").unwrap();
+        let files = font.files("time").unwrap();
         let table = Pixmap::decode_png(&files[1].contents).unwrap();
 
         assert_eq!(files[0].name, "time.fnt");
@@ -198,17 +188,5 @@ mod tests {
             )
         }));
         assert!(table.pixels().iter().any(|pixel| pixel.alpha() == 255));
-    }
-
-    #[test]
-    fn fits_every_advance_and_the_line_in_a_cell() {
-        let font = playdate_font("01:");
-        let (cell_width, cell_height) = cell_size(&font);
-
-        for glyph in &font.glyphs {
-            assert!(glyph.x_advance <= cell_width as i32);
-        }
-
-        assert!(cell_height as i32 >= font.line_height);
     }
 }

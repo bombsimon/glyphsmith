@@ -3,14 +3,17 @@
 
 use std::sync::Arc;
 
-use egui::epaint::Shadow;
+use eframe::egui;
+use eframe::egui::epaint::Shadow;
 #[cfg(target_os = "macos")]
-use egui::epaint::text::VariationCoords;
-use egui::style::{ScrollStyle, Selection, WidgetVisuals, Widgets};
-use egui::{
+use eframe::egui::epaint::text::VariationCoords;
+use eframe::egui::style::{ScrollStyle, Selection, WidgetVisuals, Widgets};
+use eframe::egui::{
     Align, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Layout,
     Margin, RichText, Stroke, TextStyle, Theme, Ui, Vec2, Visuals, vec2,
 };
+#[cfg(not(target_os = "macos"))]
+use glyphsmith_core::fontdb;
 
 /// Width of the label column in inspectors, so every control starts at the same place.
 pub const LABEL_WIDTH: f32 = 96.0;
@@ -347,6 +350,30 @@ pub fn section<R>(ui: &mut Ui, title: &str, add_contents: impl FnOnce(&mut Ui) -
     add_contents(ui)
 }
 
+/// The inset box a list of rows sits in, like the fonts or texts in a sidebar.
+pub fn list_frame(ui: &Ui) -> egui::Frame {
+    egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(6)
+        .inner_margin(4)
+}
+
+/// A property row with a whole pixel value, returning whether it changed.
+pub fn pixel_field(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut i32,
+    range: std::ops::RangeInclusive<i32>,
+    hint: &str,
+) -> bool {
+    property_row(ui, label, |ui| {
+        ui.add(egui::DragValue::new(value).range(range).suffix(" px"))
+            .on_hover_text(hint)
+            .changed()
+    })
+}
+
 /// A small heading for a group of items inside a list or popup.
 pub fn group_heading(ui: &mut Ui, title: &str) {
     ui.label(
@@ -450,8 +477,7 @@ fn system_font() -> Option<(FontData, FontData)> {
         "Noto Sans",
         "DejaVu Sans",
     ];
-    let mut database = fontdb::Database::new();
-    database.load_system_fonts();
+    let database = glyphsmith_core::installed_fonts::system_fonts();
     let load = |family: &str, weight: u16| {
         let id = database.query(&fontdb::Query {
             families: &[fontdb::Family::Name(family)],

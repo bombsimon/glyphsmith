@@ -1,12 +1,12 @@
 //! The built font page, as the texture the preview draws from and as a panel to pick glyphs.
 
-use egui::{
-    Align2, Color32, ColorImage, Rect, Response, Sense, Stroke, StrokeKind, TextureHandle,
+use eframe::egui::{
+    self, Align2, Color32, ColorImage, Rect, Response, Sense, Stroke, StrokeKind, TextureHandle,
     TextureOptions, Ui, Vec2, pos2, vec2,
 };
-use glyphsmith_core::bmfont::BitmapFont;
+use glyphsmith_core::bmfont::{BitmapFont, BitmapGlyph};
+use glyphsmith_core::character;
 
-use crate::text_input::describe_character;
 use crate::theme;
 
 /// Room for a glyph in the sidebar's grid, about the size of a large icon.
@@ -20,24 +20,37 @@ pub struct BuiltFont {
     pub texture: TextureHandle,
 }
 
+/// Nearest keeps glyph pixels crisp when zoomed, as they are on the watch.
+const PAGE_TEXTURE_OPTIONS: TextureOptions = TextureOptions::NEAREST;
+
 impl BuiltFont {
     pub fn new(ui: &Ui, font: BitmapFont) -> Self {
-        let rgba: Vec<u8> = font
+        let texture =
+            ui.ctx()
+                .load_texture("font-page", Self::page_image(&font), PAGE_TEXTURE_OPTIONS);
+
+        Self { font, texture }
+    }
+
+    /// Swaps in a newly built font, reusing the texture of the old one.
+    pub fn replace(&mut self, font: BitmapFont) {
+        self.texture
+            .set(Self::page_image(&font), PAGE_TEXTURE_OPTIONS);
+        self.font = font;
+    }
+
+    fn page_image(font: &BitmapFont) -> ColorImage {
+        let pixels = font
             .page
             .brightness
             .iter()
-            .flat_map(|brightness| [255, 255, 255, *brightness])
+            .map(|brightness| Color32::from_white_alpha(*brightness))
             .collect();
-        let image = ColorImage::from_rgba_unmultiplied(
-            [font.page.width as usize, font.page.height as usize],
-            &rgba,
-        );
-        // Nearest keeps glyph pixels crisp when zoomed, as they are on the watch.
-        let texture = ui
-            .ctx()
-            .load_texture("font-page", image, TextureOptions::NEAREST);
 
-        Self { font, texture }
+        ColorImage::new(
+            [font.page.width as usize, font.page.height as usize],
+            pixels,
+        )
     }
 
     /// The page as exported, white on black, with the selected glyph outlined.
@@ -49,10 +62,10 @@ impl BuiltFont {
         let full_uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         painter.rect_filled(response.rect, 0.0, Color32::BLACK);
         painter.image(self.texture.id(), response.rect, full_uv, Color32::WHITE);
-        let glyph_rect = |x: u32, y: u32, width: u32, height: u32| {
+        let glyph_rect = |glyph: &BitmapGlyph| {
             Rect::from_min_size(
-                response.rect.min + vec2(x as f32, y as f32) * scale,
-                vec2(width as f32, height as f32) * scale,
+                response.rect.min + vec2(glyph.x as f32, glyph.y as f32) * scale,
+                vec2(glyph.width as f32, glyph.height as f32) * scale,
             )
         };
 
@@ -62,16 +75,14 @@ impl BuiltFont {
             *selected = font
                 .glyphs
                 .iter()
-                .find(|glyph| {
-                    glyph_rect(glyph.x, glyph.y, glyph.width, glyph.height).contains(pointer)
-                })
+                .find(|glyph| glyph_rect(glyph).contains(pointer))
                 .map(|glyph| glyph.letter)
                 .or(*selected);
         }
 
         if let Some(glyph) = selected.and_then(|letter| font.glyph(letter)) {
             painter.rect_stroke(
-                glyph_rect(glyph.x, glyph.y, glyph.width, glyph.height),
+                glyph_rect(glyph),
                 0.0,
                 Stroke::new(1.5, theme::accent_color(ui)),
                 StrokeKind::Outside,
@@ -133,7 +144,7 @@ impl BuiltFont {
                 painter.text(
                     rect.center(),
                     Align2::CENTER_CENTER,
-                    describe_character(letter),
+                    character::describe(letter),
                     egui::FontId::proportional(10.0),
                     theme::secondary_text_color(ui),
                 );
@@ -148,12 +159,15 @@ impl BuiltFont {
             );
         }
 
-        let description = describe_character(letter);
+        // Built only while hovered, as every tile is drawn on every frame.
+        response.on_hover_ui(|ui| {
+            let description = character::describe(letter);
 
-        response.on_hover_text(if patched {
-            format!("{description}, drawn from another font")
-        } else {
-            description
+            ui.label(if patched {
+                format!("{description}, drawn from another font")
+            } else {
+                description
+            });
         })
     }
 }

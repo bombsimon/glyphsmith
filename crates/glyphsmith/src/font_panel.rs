@@ -1,11 +1,14 @@
 //! Font setup: font files, size, characters, colours, stroke and layout.
 
+use std::borrow::Cow;
 use std::fs;
 
-use egui::{Align, ComboBox, DragValue, Layout, PopupCloseBehavior, ScrollArea, Slider, Ui};
+use eframe::egui::{
+    self, Align, ComboBox, DragValue, Layout, PopupCloseBehavior, ScrollArea, Slider, Ui,
+};
+use glyphsmith_core::bmfont::SOLID_FILL;
 use glyphsmith_core::device::{ScreenShape, ScreenSize};
 use glyphsmith_core::font_file::extract_face;
-use glyphsmith_core::render::font_file_name;
 use glyphsmith_core::sbf::{Fill, Font, FontResource, Project, ReferenceScreen};
 use glyphsmith_core::screen_scale::{reference_screen, scale_for_screen};
 use glyphsmith_core::target::ExportTarget;
@@ -49,6 +52,7 @@ impl FontPanel {
         &mut self,
         ui: &mut Ui,
         project: &mut Project,
+        font_names: &[String],
         screen: Option<&ReferenceScreen>,
         design_screen_installed: bool,
         screen_sizes: &[ScreenSize],
@@ -64,7 +68,7 @@ impl FontPanel {
             }
         });
         theme::section(ui, "Fonts", |ui| {
-            changed |= self.font_files(ui, project);
+            changed |= self.font_files(ui, project, font_names);
         });
         theme::section(ui, "Size", |ui| {
             changed |= Self::size(ui, project, screen, design_screen_installed);
@@ -89,8 +93,7 @@ impl FontPanel {
         design_screen_installed: bool,
     ) -> bool {
         let mut changed = Self::screen_scaling(ui, project, screen, design_screen_installed);
-        let style = project.style.get_or_insert_default();
-        let font = style.font.get_or_insert_default();
+        let font = project.font_mut();
 
         theme::property_row(ui, "Size", |ui| {
             changed |= Self::size_field(ui, font, screen);
@@ -129,12 +132,7 @@ impl FontPanel {
             project.fill_glyph_entries();
         }
 
-        let count = project
-            .text
-            .chars()
-            .filter(|letter| !letter.is_control())
-            .collect::<std::collections::BTreeSet<_>>()
-            .len();
+        let count = project.characters().count();
         theme::caption(
             ui,
             format!("{count} characters are exported, others are left out of the font."),
@@ -175,19 +173,19 @@ impl FontPanel {
     fn export_screens(ui: &mut Ui, project: &mut Project, screen_sizes: &[ScreenSize]) -> bool {
         let scales = reference_screen(project).is_some();
         let mut changed = false;
-        let mut sizes = screen_sizes.to_vec();
+        let mut sizes: Vec<(Cow<ReferenceScreen>, &[String])> = screen_sizes
+            .iter()
+            .map(|size| (Cow::Borrowed(&size.screen), size.devices.as_slice()))
+            .collect();
 
         // Sizes saved with the project stay listed, so they can be unticked without the device.
         for screen in &project.export_screens {
-            if !sizes.iter().any(|size| same_size(&size.screen, screen)) {
-                sizes.push(ScreenSize {
-                    screen: screen.clone(),
-                    devices: Vec::new(),
-                });
+            if !sizes.iter().any(|(size, _)| same_size(size, screen)) {
+                sizes.push((Cow::Owned(screen.clone()), &[]));
             }
         }
 
-        sizes.sort_by_key(|size| size_order(&size.screen));
+        sizes.sort_by_key(|(screen, _)| size_order(screen));
         let selected = match project.export_screens.len() {
             0 => "None".to_owned(),
             1 => "1 size".to_owned(),
@@ -220,7 +218,7 @@ impl FontPanel {
             let sizes: Vec<String> = project
                 .export_screens
                 .iter()
-                .map(|screen| format!("{}×{}", screen.width, screen.height))
+                .map(ReferenceScreen::size_label)
                 .collect();
 
             format!(
@@ -234,34 +232,37 @@ impl FontPanel {
     }
 
     /// A checkbox per size under a heading per shape, returning whether any was toggled.
-    fn size_checklist(ui: &mut Ui, project: &mut Project, sizes: &[ScreenSize]) -> bool {
+    fn size_checklist(
+        ui: &mut Ui,
+        project: &mut Project,
+        sizes: &[(Cow<ReferenceScreen>, &[String])],
+    ) -> bool {
         let mut changed = false;
         let mut shape = None;
 
-        for size in sizes {
-            let size_shape = ScreenShape::from_sdk(&size.screen.shape);
+        for (size, devices) in sizes {
+            let size_shape = ScreenShape::from_sdk(&size.shape);
 
             if shape != Some(size_shape) {
                 shape = Some(size_shape);
-                theme::group_heading(ui, shape_name(size_shape));
+                theme::group_heading(ui, size_shape.label());
             }
 
             let position = project
                 .export_screens
                 .iter()
-                .position(|screen| same_size(screen, &size.screen));
+                .position(|screen| same_size(screen, size));
             let mut ticked = position.is_some();
 
             ui.horizontal(|ui| {
-                let label = format!("{}×{}", size.screen.width, size.screen.height);
-                let mut response = ui.checkbox(&mut ticked, label);
+                let mut response = ui.checkbox(&mut ticked, size.size_label());
 
-                if !size.devices.is_empty() {
-                    response = response.on_hover_text(size.devices.join("\n"));
+                if !devices.is_empty() {
+                    response = response.on_hover_text(devices.join("\n"));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.colored_label(
                             theme::secondary_text_color(ui),
-                            device_count(size.devices.len()),
+                            device_count(devices.len()),
                         );
                     });
                 }
@@ -272,7 +273,7 @@ impl FontPanel {
                             project.export_screens.remove(index);
                         }
                         None => {
-                            project.export_screens.push(size.screen.clone());
+                            project.export_screens.push(size.as_ref().clone());
                             project.export_screens.sort_by_key(size_order);
                         }
                     }
@@ -326,12 +327,7 @@ impl FontPanel {
 
         // Turning scaling off keeps what the current screen shows.
         let mut updated = scale_for_screen(project, screen);
-        updated
-            .style
-            .get_or_insert_default()
-            .font
-            .get_or_insert_default()
-            .reference_screen = scales.then(|| screen.clone());
+        updated.font_mut().reference_screen = scales.then(|| screen.clone());
         *project = updated;
 
         true
@@ -423,39 +419,23 @@ impl FontPanel {
         changed
     }
 
-    fn font_files(&mut self, ui: &mut Ui, project: &mut Project) -> bool {
-        let font_names: Vec<String> = project
-            .style
-            .as_ref()
-            .and_then(|style| style.font.as_ref())
-            .map(|font| {
-                font.fonts
-                    .iter()
-                    .map(|resource| font_file_name(&resource.font))
-                    .collect()
-            })
-            .unwrap_or_default();
+    fn font_files(&mut self, ui: &mut Ui, project: &mut Project, font_names: &[String]) -> bool {
         let mut action = None;
 
-        egui::Frame::new()
-            .fill(ui.visuals().extreme_bg_color)
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .corner_radius(6)
-            .inner_margin(4)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 2.0;
+        theme::list_frame(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 2.0;
 
-                if font_names.is_empty() {
-                    theme::caption(ui, "Add a font to start.");
-                }
+            if font_names.is_empty() {
+                theme::caption(ui, "Add a font to start.");
+            }
 
-                for (index, name) in font_names.iter().enumerate() {
-                    if let Some(chosen) = Self::font_row(ui, index, name) {
-                        action = Some(chosen);
-                    }
+            for (index, name) in font_names.iter().enumerate() {
+                if let Some(chosen) = Self::font_row(ui, index, name) {
+                    action = Some(chosen);
                 }
-            });
+            }
+        });
 
         ui.horizontal(|ui| {
             if let Some(face) = self.picker.button(ui) {
@@ -480,7 +460,7 @@ impl FontPanel {
                     .map_err(|error| error.to_string())
                     .and_then(|data| {
                         // The renderer uses a collection's first face, so that's the one kept.
-                        extract_face(&data, 0).map_err(|error| error.to_string())
+                        extract_face(data, 0).map_err(|error| error.to_string())
                     }) {
                     Ok(font) => action = Some(FontAction::Add(font)),
                     Err(error) => {
@@ -500,12 +480,9 @@ impl FontPanel {
 
         match action {
             Some(FontAction::Add(font)) => project
-                .style
-                .get_or_insert_default()
-                .font
-                .get_or_insert_default()
+                .font_mut()
                 .fonts
-                .push(FontResource { font }),
+                .push(FontResource { font: font.into() }),
             Some(FontAction::MakeMain(index)) => project.move_font_to_front(index),
             Some(FontAction::Remove(index)) => project.remove_font(index),
             None => return false,
@@ -598,26 +575,20 @@ impl FontPanel {
         let layout = project.layout.get_or_insert_default();
         let mut changed = false;
 
-        theme::property_row(ui, "Padding", |ui| {
-            changed |= ui
-                .add(
-                    DragValue::new(&mut layout.padding)
-                        .range(0..=32)
-                        .suffix(" px"),
-                )
-                .on_hover_text("Empty border around each glyph, not needed on the watch")
-                .changed();
-        });
-        theme::property_row(ui, "Spacing", |ui| {
-            changed |= ui
-                .add(
-                    DragValue::new(&mut layout.spacing)
-                        .range(0..=32)
-                        .suffix(" px"),
-                )
-                .on_hover_text("Gap between glyphs on the page")
-                .changed();
-        });
+        changed |= theme::pixel_field(
+            ui,
+            "Padding",
+            &mut layout.padding,
+            0..=32,
+            "Empty border around each glyph, not needed on the watch",
+        );
+        changed |= theme::pixel_field(
+            ui,
+            "Spacing",
+            &mut layout.spacing,
+            0..=32,
+            "Gap between glyphs on the page",
+        );
 
         changed
     }
@@ -633,7 +604,7 @@ impl FontPanel {
         .changed();
 
         if changed {
-            fill.r#type = 0;
+            fill.r#type = SOLID_FILL;
             fill.color = color_to_css(color);
         }
 
@@ -671,15 +642,6 @@ fn size_order(screen: &ReferenceScreen) -> (ScreenShape, i32, i32) {
     )
 }
 
-fn shape_name(shape: ScreenShape) -> &'static str {
-    match shape {
-        ScreenShape::Round => "Round",
-        ScreenShape::SemiRound => "Semi-round",
-        ScreenShape::SemiOctagon => "Semi-octagon",
-        ScreenShape::Rectangle => "Rectangle",
-    }
-}
-
 fn device_count(count: usize) -> String {
     if count == 1 {
         "1 device".to_owned()
@@ -690,7 +652,7 @@ fn device_count(count: usize) -> String {
 
 /// Names a screen for people, like `fenix843mm, 416×416` or `a 454×454 screen`.
 fn describe_screen(screen: &ReferenceScreen) -> String {
-    let size = format!("{}×{}", screen.width, screen.height);
+    let size = screen.size_label();
 
     if screen.device.is_empty() {
         format!("a {size} screen")

@@ -1,15 +1,19 @@
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use glyphsmith_core::bmfont::BitmapFontBuilder;
-use glyphsmith_core::export::{self, Export, export_font, export_for_screens};
-use glyphsmith_core::fonts_xml::{self, Change};
+use glyphsmith_core::export::{self, Export, export_all, export_font};
 use glyphsmith_core::project::new_project;
-use glyphsmith_core::sbf::{self, Project, ReferenceScreen, readable};
+use glyphsmith_core::project_file::{ProjectFormat, stem_without};
+use glyphsmith_core::sbf::{self, Project, ReferenceScreen};
 use glyphsmith_core::screen_scale::{reference_screen, scale_for_screen};
 use glyphsmith_core::target::ExportTarget;
+
+/// Extensions left out of the default output name, from projects and font files.
+const SOURCE_EXTENSIONS: [&str; 4] = [".toml", ".sbf", ".ttf", ".otf"];
 
 /// Build bitmap fonts for Garmin devices from snowb-bmf projects.
 #[derive(Parser)]
@@ -99,12 +103,7 @@ impl BuildArguments {
         let mut project = self.project_with_overrides()?;
 
         if let Some(screen) = &self.reference_screen {
-            project
-                .style
-                .get_or_insert_default()
-                .font
-                .get_or_insert_default()
-                .reference_screen = Some(screen.clone());
+            project.font_mut().reference_screen = Some(screen.clone());
         }
 
         if let Some(target) = self.target {
@@ -134,16 +133,12 @@ impl BuildArguments {
         };
 
         let mut project = read_project(path)?;
-        let font = project
-            .style
-            .get_or_insert_default()
-            .font
-            .get_or_insert_default();
+        let font = project.font_mut();
 
         if !fonts.is_empty() {
             font.fonts = fonts
                 .into_iter()
-                .map(|font| sbf::FontResource { font })
+                .map(|font| sbf::FontResource { font: font.into() })
                 .collect();
         }
 
@@ -166,19 +161,8 @@ impl BuildArguments {
             .or(self.project.as_ref())
             .or(self.font_files.first())
             .context("pass --output to name the font")?;
-        let file_name = source
-            .file_name()
-            .context("the output needs a file name")?
-            .to_string_lossy();
 
-        Ok([".toml", ".sbf", ".ttf", ".otf"].iter().fold(
-            file_name.to_string(),
-            |name, extension| {
-                name.strip_suffix(extension)
-                    .map(str::to_owned)
-                    .unwrap_or(name)
-            },
-        ))
+        stem_without(source, &SOURCE_EXTENSIONS).context("the output needs a file name")
     }
 
     fn output_folder(&self) -> PathBuf {
@@ -199,8 +183,8 @@ impl BuildArguments {
                      pass --reference-screen"
                 )
             }
-            Some(screen) => scale_for_screen(&project, screen),
-            None => project.clone(),
+            Some(screen) => Cow::Owned(scale_for_screen(&project, screen)),
+            None => Cow::Borrowed(&project),
         };
         let font = BitmapFontBuilder::new(&built_project).build()?;
 
@@ -210,11 +194,15 @@ impl BuildArguments {
 
         let fnt_path = self.output_folder().join(format!("{stem}.fnt"));
         let font_id = self.font_id.as_deref();
-        print_export(&export_font(&font, &project.text, &fnt_path, font_id)?);
 
         // A size given on the command line replaces the project's own list of sizes.
-        if self.screen.is_none() {
-            for screen in export_for_screens(&project, &fnt_path, font_id)? {
+        if self.screen.is_some() {
+            print_export(&export_font(&font, &project.text, &fnt_path, font_id)?);
+        } else {
+            let (export, screens) = export_all(&font, &project, &fnt_path, font_id)?;
+            print_export(&export);
+
+            for screen in screens {
                 for warning in &screen.warnings {
                     eprintln!(
                         "warning: {}: {warning}",
@@ -227,9 +215,7 @@ impl BuildArguments {
         }
 
         if let Some(path) = &self.save_project {
-            for written in ProjectFormat::from_path(path)?.write(&project, path)? {
-                println!("wrote {}", written.display());
-            }
+            print_written(&project_format(path)?.write(&project, path)?);
         }
 
         Ok(())
@@ -238,14 +224,16 @@ impl BuildArguments {
 
 /// Lists the files an export wrote and how it changed `fonts.xml`.
 fn print_export(export: &Export) {
-    for path in &export.written {
-        println!("wrote {}", path.display());
-    }
+    print_written(&export.written);
 
-    match &export.fonts_xml {
-        Some((Change::Updated, id)) => println!("updated {id} in {}", fonts_xml::FILE_NAME),
-        Some((Change::Added, id)) => println!("added {id} to {}", fonts_xml::FILE_NAME),
-        Some((Change::Unchanged, _)) | None => {}
+    if let Some(summary) = export.fonts_xml_summary() {
+        println!("{summary}");
+    }
+}
+
+fn print_written(paths: &[PathBuf]) {
+    for path in paths {
+        println!("wrote {}", path.display());
     }
 }
 
@@ -267,65 +255,40 @@ fn parse_character_ranges(ranges: &str) -> Result<String, String> {
         }
 
         for code in first..=last {
-            characters.push(char::from_u32(code).ok_or(format!("{code} is not a character"))?);
+            characters
+                .push(char::from_u32(code).ok_or_else(|| format!("{code} is not a character"))?);
         }
     }
 
     Ok(characters)
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum ProjectFormat {
-    Binary,
-    Readable,
-}
-
-impl ProjectFormat {
-    fn from_path(path: &Path) -> Result<Self> {
-        match path.extension().and_then(|extension| extension.to_str()) {
-            Some("sbf") => Ok(Self::Binary),
-            Some("toml") => Ok(Self::Readable),
-            _ => bail!("{} must end in .sbf or .toml", path.display()),
-        }
-    }
-
-    fn read(self, path: &Path) -> Result<Project> {
-        let project = match self {
-            Self::Binary => sbf::decode(&fs::read(path)?)?,
-            Self::Readable => readable::read(path)?,
-        };
-
-        Ok(project)
-    }
-
-    fn write(self, project: &Project, path: &Path) -> Result<Vec<PathBuf>> {
-        match self {
-            Self::Binary => fs::write(path, sbf::encode(project))?,
-            Self::Readable => return Ok(readable::write(project, path)?),
-        }
-
-        Ok(vec![path.to_path_buf()])
-    }
+fn project_format(path: &Path) -> Result<ProjectFormat> {
+    ProjectFormat::from_path(path)
+        .with_context(|| format!("{} must end in .sbf or .toml", path.display()))
 }
 
 fn read_project(path: &Path) -> Result<Project> {
-    ProjectFormat::from_path(path)?
+    project_format(path)?
         .read(path)
         .with_context(|| format!("reading {}", path.display()))
 }
 
 fn print_info(path: &Path) -> Result<()> {
-    let project = read_project(path)?;
-    let font = project.style.as_ref().and_then(|style| style.font.as_ref());
+    let project = match project_format(path)? {
+        ProjectFormat::Binary => {
+            let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+            println!("version:     {}", sbf::read_version(&bytes)?);
 
-    if ProjectFormat::from_path(path)? == ProjectFormat::Binary {
-        println!("version:     {}", sbf::read_version(&fs::read(path)?)?);
-    }
+            sbf::decode(&bytes)?
+        }
+        ProjectFormat::Readable => read_project(path)?,
+    };
 
     println!("name:        {}", project.name);
     println!("characters:  {}", project.text);
 
-    if let Some(font) = font {
+    if let Some(font) = project.font() {
         println!("size:        {}px", font.size);
         println!("line height: {}", font.line_height);
         println!("font files:  {}", font.fonts.len());
@@ -338,13 +301,11 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Convert { input, output } => {
             let project = read_project(&input)?;
-            let written = ProjectFormat::from_path(&output)?
+            let written = project_format(&output)?
                 .write(&project, &output)
                 .with_context(|| format!("writing {}", output.display()))?;
 
-            for path in written {
-                println!("wrote {}", path.display());
-            }
+            print_written(&written);
         }
         Command::Info { project } => print_info(&project)?,
         Command::Build(arguments) => arguments.run()?,

@@ -1,6 +1,6 @@
 //! The app's commands, offered in the native menu bar on macOS and in a File menu elsewhere.
 
-use egui::{Key, KeyboardShortcut, Modifiers, ThemePreference, Ui};
+use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ThemePreference, Ui};
 
 use crate::theme;
 
@@ -145,7 +145,7 @@ impl Menu {
     }
 
     /// A File menu in the toolbar, for platforms without a menu bar of their own.
-    pub fn toolbar_button(&self, ui: &mut Ui, appearance: ThemePreference) -> Option<Command> {
+    pub fn toolbar_button(ui: &mut Ui, appearance: ThemePreference) -> Option<Command> {
         if cfg!(target_os = "macos") {
             return None;
         }
@@ -209,7 +209,7 @@ mod native {
     use std::sync::Arc;
     use std::sync::mpsc::{Receiver, channel};
 
-    use egui::ThemePreference;
+    use eframe::egui::{self, Key, KeyboardShortcut, ThemePreference};
     use muda::accelerator::{Accelerator, Code, Modifiers};
     use muda::{AboutMetadata, CheckMenuItem, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
@@ -266,27 +266,40 @@ mod native {
         }
 
         fn item(command: Command) -> MenuItem {
-            let accelerator = match command {
-                Command::New => Some((Modifiers::META, Code::KeyN)),
-                Command::Open => Some((Modifiers::META, Code::KeyO)),
-                Command::Save => Some((Modifiers::META, Code::KeyS)),
-                Command::SaveAs => Some((Modifiers::META | Modifiers::SHIFT, Code::KeyS)),
-                Command::Export => Some((Modifiers::META, Code::KeyE)),
-                Command::ZoomIn => Some((Modifiers::META, Code::Equal)),
-                Command::ZoomOut => Some((Modifiers::META, Code::Minus)),
-                Command::ActualSize => Some((Modifiers::META, Code::Digit0)),
-                Command::ZoomToFit => Some((Modifiers::META, Code::Digit9)),
-                Command::Quit => Some((Modifiers::META, Code::KeyQ)),
-                Command::InstallCommandLineTool => None,
-                Command::Appearance(_) => unreachable!("appearances are check items"),
-            };
-
             MenuItem::with_id(
                 command.id(),
                 command.label(),
                 true,
-                accelerator.map(|(modifiers, code)| Accelerator::new(modifiers, code)),
+                command.shortcut().map(Self::accelerator),
             )
+        }
+
+        /// The menu bar's form of a shortcut, so both are defined in one place.
+        fn accelerator(shortcut: KeyboardShortcut) -> Accelerator {
+            let mut modifiers = Modifiers::empty();
+
+            if shortcut.modifiers.mac_cmd || shortcut.modifiers.command {
+                modifiers |= Modifiers::META;
+            }
+
+            if shortcut.modifiers.shift {
+                modifiers |= Modifiers::SHIFT;
+            }
+
+            let code = match shortcut.logical_key {
+                Key::N => Code::KeyN,
+                Key::O => Code::KeyO,
+                Key::S => Code::KeyS,
+                Key::E => Code::KeyE,
+                Key::Q => Code::KeyQ,
+                Key::Equals => Code::Equal,
+                Key::Minus => Code::Minus,
+                Key::Num0 => Code::Digit0,
+                Key::Num9 => Code::Digit9,
+                other => unreachable!("{other:?} is not used in a shortcut"),
+            };
+
+            Accelerator::new(modifiers, code)
         }
 
         fn build(appearance_items: &[(Command, CheckMenuItem)]) -> muda::Result<muda::Menu> {

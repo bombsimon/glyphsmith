@@ -25,14 +25,15 @@ pub enum FontFileError {
 }
 
 /// Returns face `index` as a standalone font, or the data unchanged when it isn't a collection.
-pub fn extract_face(data: &[u8], index: u32) -> Result<Vec<u8>, FontFileError> {
+pub fn extract_face(data: Vec<u8>, index: u32) -> Result<Vec<u8>, FontFileError> {
     if !data.starts_with(COLLECTION_TAG) {
         return match index {
-            0 => Ok(data.to_vec()),
+            0 => Ok(data),
             _ => Err(FontFileError::MissingFace(index)),
         };
     }
 
+    let data = data.as_slice();
     let face_count = read_u32(data, 8)?;
 
     if index >= face_count {
@@ -112,7 +113,9 @@ fn slice(data: &[u8], offset: usize, length: usize) -> Result<&[u8], FontFileErr
 fn read_u32(data: &[u8], offset: usize) -> Result<u32, FontFileError> {
     let bytes = slice(data, offset, 4)?;
 
-    Ok(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    Ok(u32::from_be_bytes(
+        bytes.try_into().expect("four bytes were sliced"),
+    ))
 }
 
 #[cfg(test)]
@@ -120,21 +123,7 @@ mod tests {
     use ttf_parser::Face;
 
     use super::*;
-    use crate::sbf;
-
-    const SAMPLE: &[u8] = include_bytes!("../tests/fixtures/comic_relief_110_stroke.sbf");
-
-    fn sample_font() -> Vec<u8> {
-        sbf::decode(SAMPLE)
-            .unwrap()
-            .style
-            .unwrap()
-            .font
-            .unwrap()
-            .fonts
-            .remove(0)
-            .font
-    }
+    use crate::test_support::sample_font;
 
     /// A collection holding the same font twice, with table offsets moved past the header.
     fn collection_of_two(font: &[u8]) -> Vec<u8> {
@@ -160,10 +149,10 @@ mod tests {
 
     #[test]
     fn leaves_single_fonts_unchanged() {
-        let font = sample_font();
+        let font = sample_font().to_vec();
 
-        assert_eq!(extract_face(&font, 0).unwrap(), font);
-        assert_eq!(extract_face(&font, 1), Err(FontFileError::MissingFace(1)));
+        assert_eq!(extract_face(font.clone(), 0).unwrap(), font);
+        assert_eq!(extract_face(font, 1), Err(FontFileError::MissingFace(1)));
     }
 
     #[test]
@@ -171,7 +160,7 @@ mod tests {
         let font = sample_font();
         let collection = collection_of_two(&font);
 
-        let extracted = extract_face(&collection, 1).unwrap();
+        let extracted = extract_face(collection, 1).unwrap();
         let (original, copy) = (
             Face::parse(&font, 0).unwrap(),
             Face::parse(&extracted, 0).unwrap(),
@@ -188,7 +177,7 @@ mod tests {
 
     #[test]
     fn writes_a_valid_whole_file_checksum() {
-        let extracted = extract_face(&collection_of_two(&sample_font()), 0).unwrap();
+        let extracted = extract_face(collection_of_two(&sample_font()), 0).unwrap();
         let checksum = extracted
             .chunks(4)
             .map(|word| u32::from_be_bytes(word.try_into().unwrap()))
@@ -202,11 +191,11 @@ mod tests {
         let collection = collection_of_two(&sample_font());
 
         assert_eq!(
-            extract_face(&collection, 2),
+            extract_face(collection.clone(), 2),
             Err(FontFileError::MissingFace(2))
         );
         assert_eq!(
-            extract_face(&collection[..30], 0),
+            extract_face(collection[..30].to_vec(), 0),
             Err(FontFileError::Malformed)
         );
     }

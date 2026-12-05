@@ -28,7 +28,7 @@ pub fn new_project(
             font: Some(Font {
                 fonts: fonts
                     .into_iter()
-                    .map(|font| FontResource { font })
+                    .map(|font| FontResource { font: font.into() })
                     .collect(),
                 size,
                 line_height,
@@ -58,36 +58,16 @@ mod tests {
     use super::*;
     use crate::bmfont::BitmapFontBuilder;
     use crate::sbf;
-
-    const SAMPLE: &[u8] = include_bytes!("../tests/fixtures/comic_relief_110_stroke.sbf");
+    use crate::test_support::sample_font;
 
     #[test]
     fn new_project_builds_and_round_trips() {
-        let font = sbf::decode(SAMPLE)
-            .unwrap()
-            .style
-            .unwrap()
-            .font
-            .unwrap()
-            .fonts
-            .remove(0)
-            .font;
-
-        let project = new_project("time", vec![font], 110, "0123456789:").unwrap();
+        let project =
+            new_project("time", vec![sample_font().to_vec()], 110, "0123456789:").unwrap();
         let built = BitmapFontBuilder::new(&project).build().unwrap();
 
         assert!(built.warnings.is_empty(), "{:?}", built.warnings);
-        assert!(
-            project
-                .style
-                .as_ref()
-                .unwrap()
-                .font
-                .as_ref()
-                .unwrap()
-                .line_height
-                > 1.0
-        );
+        assert!(project.font().unwrap().line_height > 1.0);
         assert_eq!(sbf::decode(&sbf::encode(&project)).unwrap(), project);
     }
 }

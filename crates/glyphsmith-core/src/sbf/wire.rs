@@ -117,8 +117,10 @@ impl WireMessage {
     /// Replaces every varint in a field with the 32-bit float `convert` returns for it.
     pub fn varint_to_float(&mut self, number: u32, convert: impl Fn(u64) -> f32) {
         for (field_number, value) in &mut self.fields {
-            if let (true, WireValue::Varint(raw)) = (*field_number == number, &*value) {
-                *value = WireValue::Fixed32(convert(*raw).to_bits());
+            if *field_number == number
+                && let WireValue::Varint(raw) = *value
+            {
+                *value = WireValue::Fixed32(convert(raw).to_bits());
             }
         }
     }

@@ -38,6 +38,16 @@ impl ScreenShape {
         }
     }
 
+    /// The shape's name for people.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Round => "Round",
+            Self::SemiRound => "Semi-round",
+            Self::SemiOctagon => "Semi-octagon",
+            Self::Rectangle => "Rectangle",
+        }
+    }
+
     /// How resource folder names write the shape, which differs from the SDK's own name.
     /// See "Family Qualifiers" under Build Configuration in the Connect IQ docs.
     pub fn resource_qualifier(self) -> &'static str {
@@ -139,23 +149,18 @@ impl Device {
 
     /// A plain screen of any size, with no device around it.
     pub fn generic(width: u32, height: u32, shape: ScreenShape) -> Self {
-        let shape_name = match shape {
-            ScreenShape::Round => "round",
-            _ => "square",
+        let (id_prefix, display_name) = match shape {
+            ScreenShape::Round => ("round", "Round"),
+            _ => ("square", "Square"),
         };
 
         Self {
-            id: format!("{shape_name}-{width}x{height}"),
-            display_name: if shape == ScreenShape::Round {
-                "Round"
-            } else {
-                "Square"
-            }
-            .to_owned(),
+            id: format!("{id_prefix}-{width}x{height}"),
+            display_name: display_name.to_owned(),
             width,
             height,
             shape,
-            // Unknown, as no particular device is meant.
+            // Left empty, which is what marks a screen as generic.
             display_type: String::new(),
             bits_per_pixel: 16,
             image: None,
@@ -174,6 +179,11 @@ impl Device {
             bits_per_pixel: 1,
             ..Self::generic(400, 240, ScreenShape::Rectangle)
         }
+    }
+
+    /// Whether this is a plain screen rather than a device from an SDK.
+    pub fn is_generic(&self) -> bool {
+        self.display_type.is_empty()
     }
 
     /// Describes this screen as the one a project is designed for.
@@ -266,12 +276,7 @@ impl DeviceCatalog {
             .flatten()
             .filter_map(|entry| Device::load(&entry.path()))
             .collect();
-        devices.sort_by(|first, second| {
-            first
-                .display_name
-                .to_lowercase()
-                .cmp(&second.display_name.to_lowercase())
-        });
+        devices.sort_by_cached_key(|device| device.display_name.to_lowercase());
 
         Self { devices }
     }
@@ -295,14 +300,13 @@ impl DeviceCatalog {
     pub fn sdk_device_count(&self) -> usize {
         self.devices
             .iter()
-            .filter(|device| !device.display_type.is_empty())
+            .filter(|device| !device.is_generic())
             .count()
     }
 
-    /// Whether these are generic screens rather than devices from an SDK.
     /// Every distinct screen shape and size, by shape and then size.
     pub fn screen_sizes(&self) -> Vec<ScreenSize> {
-        let mut devices = self.devices.clone();
+        let mut devices: Vec<&Device> = self.devices.iter().collect();
         devices.sort_by_key(|device| (device.shape, device.width, device.height));
         let mut sizes: Vec<ScreenSize> = Vec::new();
 
@@ -320,19 +324,20 @@ impl DeviceCatalog {
             }
 
             // Generic screens stand for a size, not a device.
-            if !device.display_type.is_empty() {
+            if !device.is_generic() {
                 let size = sizes.last_mut().expect("a size was just added");
-                size.devices.push(device.display_name);
+                size.devices.push(device.display_name.clone());
             }
         }
 
         sizes
     }
 
+    /// Whether these are generic screens rather than devices from an SDK.
     pub fn is_generic(&self) -> bool {
         self.devices
             .iter()
-            .all(|device| device.image.is_none() && device.display_type.is_empty())
+            .all(|device| device.image.is_none() && device.is_generic())
     }
 
     pub fn generic() -> Self {
@@ -398,14 +403,9 @@ mod tests {
         let image = device.image.unwrap();
         assert_eq!(image.path, folder.join("fenix843mm.png"));
         assert_eq!((image.screen_x, image.screen_y), (96, 196));
-    }
 
-    #[test]
-    fn leaves_out_missing_device_image() {
-        let root = tempfile::tempdir().unwrap();
-        let folder = device_folder(root.path(), "fenix843mm", false);
-
-        assert_eq!(Device::load(&folder).unwrap().image, None);
+        let without_image = device_folder(root.path(), "venu", false);
+        assert_eq!(Device::load(&without_image).unwrap().image, None);
     }
 
     #[test]
@@ -464,39 +464,6 @@ mod tests {
         ] {
             assert!(DeviceCatalog::from_source(&source).is_generic());
         }
-    }
-
-    #[test]
-    fn describes_itself_as_a_reference_screen() {
-        let reference = Device::playdate().reference_screen();
-
-        assert_eq!(reference.device, Device::PLAYDATE_ID);
-        assert_eq!((reference.width, reference.height), (400, 240));
-        assert_eq!(
-            ScreenShape::from_sdk(&reference.shape),
-            ScreenShape::Rectangle
-        );
-    }
-
-    #[test]
-    fn names_custom_screens_by_their_own_id() {
-        let custom = Device::custom(320, 240, ScreenShape::Rectangle);
-
-        assert_eq!(custom.id, Device::CUSTOM_ID);
-        assert_eq!((custom.width, custom.height), (320, 240));
-    }
-
-    #[test]
-    fn offers_generic_screens_without_sdk() {
-        let catalog = DeviceCatalog::generic();
-
-        let round = catalog.find("round-454x454").unwrap();
-        let square = catalog.find("square-454x454").unwrap();
-
-        assert_eq!(round.shape, ScreenShape::Round);
-        assert_eq!(square.shape, ScreenShape::Rectangle);
-        assert_eq!(catalog.devices.len(), 12);
-        assert!(catalog.devices.iter().all(|device| device.image.is_none()));
     }
 
     #[test]

@@ -19,9 +19,8 @@ const MIN_FOREGROUND_CONTRAST: f32 = 24.0;
 
 /// Clears the white surrounding a device in premultiplied RGBA pixels.
 ///
-/// Only white connected to the image's edges is cleared, so white parts of the device itself,
-/// like a light watch face, stay. The anti-aliased pixels along the cut are unmixed from white
-/// using the device colour just inside them, so the edge stays smooth without a light fringe.
+/// Only white reaching the image's edges goes, so a light watch face stays, and the edge is
+/// unmixed from white so it keeps no light fringe.
 pub fn clear_white_surround(pixels: &mut [u8], width: usize, height: usize) {
     let cleared = flood_clear_background(pixels, width, height);
     let distances = distances_from_cleared(&cleared, width, height);
@@ -47,48 +46,53 @@ pub fn clear_white_surround(pixels: &mut [u8], width: usize, height: usize) {
 
 /// Clears white connected to the image's border and returns which pixels were cleared.
 fn flood_clear_background(pixels: &mut [u8], width: usize, height: usize) -> Vec<bool> {
-    let is_background = |pixels: &[u8], index: usize| {
-        let pixel = &pixels[index * BYTES_PER_PIXEL..][..BYTES_PER_PIXEL];
-
-        pixel[3] >= OPAQUE
-            && pixel[..3]
-                .iter()
-                .all(|channel| *channel >= BACKGROUND_MIN_CHANNEL)
-    };
     let mut cleared = vec![false; width * height];
-    let mut queue: VecDeque<usize> = (0..width)
+    let mut queue = VecDeque::new();
+    let border = (0..width)
         .flat_map(|x| [x, (height - 1) * width + x])
-        .chain((0..height).flat_map(|y| [y * width, y * width + width - 1]))
-        .filter(|index| is_background(pixels, *index))
-        .collect();
+        .chain((0..height).flat_map(|y| [y * width, y * width + width - 1]));
+
+    for index in border {
+        clear_if_background(pixels, &mut cleared, &mut queue, index);
+    }
 
     while let Some(index) = queue.pop_front() {
-        if cleared[index] || !is_background(pixels, index) {
-            continue;
-        }
-
-        cleared[index] = true;
-        pixels[index * BYTES_PER_PIXEL..][..BYTES_PER_PIXEL].fill(0);
         let (x, y) = (index % width, index / width);
+        let sides = [
+            (x > 0).then(|| index - 1),
+            (x + 1 < width).then(|| index + 1),
+            (y > 0).then(|| index - width),
+            (y + 1 < height).then(|| index + width),
+        ];
 
-        if x > 0 {
-            queue.push_back(index - 1);
-        }
-
-        if x + 1 < width {
-            queue.push_back(index + 1);
-        }
-
-        if y > 0 {
-            queue.push_back(index - width);
-        }
-
-        if y + 1 < height {
-            queue.push_back(index + width);
+        for neighbour in sides.into_iter().flatten() {
+            clear_if_background(pixels, &mut cleared, &mut queue, neighbour);
         }
     }
 
     cleared
+}
+
+/// Clears a white pixel and queues it, marking it right away so it is never queued twice.
+fn clear_if_background(
+    pixels: &mut [u8],
+    cleared: &mut [bool],
+    queue: &mut VecDeque<usize>,
+    index: usize,
+) {
+    let pixel = &mut pixels[index * BYTES_PER_PIXEL..][..BYTES_PER_PIXEL];
+    let is_background = pixel[3] >= OPAQUE
+        && pixel[..3]
+            .iter()
+            .all(|channel| *channel >= BACKGROUND_MIN_CHANNEL);
+
+    if cleared[index] || !is_background {
+        return;
+    }
+
+    cleared[index] = true;
+    pixel.fill(0);
+    queue.push_back(index);
 }
 
 /// How many rings each pixel is from the cleared white, counting diagonals, up to the first
@@ -137,11 +141,9 @@ fn neighbours(
     .filter(move |neighbour| *neighbour != index)
 }
 
-/// How much of an edge pixel is device, if it can be told from the solid device just inside the
-/// edge band.
+/// How much of an edge pixel is device, judged from the solid device just inside the edge band.
 ///
-/// Only the closest solid ring is sampled, and the highest estimate is kept, so a device with a
-/// lighter rim than its inside isn't mistaken for a blend with the white.
+/// The highest estimate wins, so a device with a lighter rim isn't taken for a blend with white.
 fn coverage_over_device(
     pixels: &[u8],
     distances: &[u8],
@@ -263,14 +265,6 @@ mod tests {
         assert_eq!(pixel(&pixels, 5, 0, 0), [0, 0, 0, 0]);
         assert_eq!(pixel(&pixels, 5, 4, 2), [0, 0, 0, 0]);
         assert_eq!(pixel(&pixels, 5, 2, 2), WHITE_PIXEL);
-    }
-
-    #[test]
-    fn solid_edge_pixels_stay_as_they_are() {
-        let mut pixels = framed_image();
-
-        clear_white_surround(&mut pixels, 5, 5);
-
         assert_eq!(pixel(&pixels, 5, 1, 1), GREY);
     }
 

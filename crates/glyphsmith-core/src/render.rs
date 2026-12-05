@@ -5,9 +5,10 @@
 
 use thiserror::Error;
 use tiny_skia::{
-    Color, FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap, Stroke, Transform,
+    Color, FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap,
+    PremultipliedColorU8, Stroke, Transform,
 };
-use ttf_parser::{Face, OutlineBuilder, name_id};
+use ttf_parser::{Face, GlyphId, OutlineBuilder, name_id};
 
 use crate::sbf::GlyphSource;
 
@@ -102,6 +103,19 @@ pub struct RenderedGlyph {
 }
 
 impl RenderedGlyph {
+    /// A glyph with no ink, like a space, that only moves the pen.
+    fn empty(letter: char, advance: f32) -> Self {
+        Self {
+            letter,
+            width: 0,
+            height: 0,
+            coverage: Vec::new(),
+            x_offset: 0,
+            y_offset: 0,
+            advance,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.width == 0 || self.height == 0
     }
@@ -194,13 +208,14 @@ impl<'a> GlyphRenderer<'a> {
         letter: char,
         source: Option<&GlyphSource>,
     ) -> Result<RenderedGlyph, RenderError> {
-        let (face, drawn_letter, glyph_scale) = match source {
-            Some(source) => self.source_face(letter, source)?,
-            None => (self.fallback_face(letter)?, letter, 1.0),
+        let (face, glyph_id, glyph_scale) = match source {
+            Some(source) => self.source_glyph(letter, source)?,
+            None => {
+                let (face, glyph_id) = self.fallback_glyph(letter)?;
+
+                (face, glyph_id, 1.0)
+            }
         };
-        let glyph_id = face
-            .glyph_index(drawn_letter)
-            .ok_or(RenderError::MissingGlyph(drawn_letter))?;
         let scale = self.style.size * glyph_scale / face.units_per_em() as f32;
         let advance = face.glyph_hor_advance(glyph_id).unwrap_or(0) as f32 * scale;
         let mut collector = PathCollector::new(scale, self.baseline, self.style.sharpness);
@@ -208,30 +223,27 @@ impl<'a> GlyphRenderer<'a> {
 
         match collector.builder.finish() {
             Some(path) => Ok(self.rasterize(letter, &path, advance)),
-            None => Ok(RenderedGlyph {
-                letter,
-                width: 0,
-                height: 0,
-                coverage: Vec::new(),
-                x_offset: 0,
-                y_offset: 0,
-                advance,
-            }),
+            None => Ok(RenderedGlyph::empty(letter, advance)),
         }
     }
 
-    fn fallback_face(&self, letter: char) -> Result<&Face<'a>, RenderError> {
+    /// The first font with a real glyph for `letter`, rather than its missing glyph box.
+    fn fallback_glyph(&self, letter: char) -> Result<(&Face<'a>, GlyphId), RenderError> {
         self.faces
             .iter()
-            .find(|face| face.glyph_index(letter).is_some_and(|glyph| glyph.0 != 0))
+            .find_map(|face| {
+                face.glyph_index(letter)
+                    .filter(|glyph| glyph.0 != 0)
+                    .map(|glyph| (face, glyph))
+            })
             .ok_or(RenderError::MissingGlyph(letter))
     }
 
-    fn source_face(
+    fn source_glyph(
         &self,
         letter: char,
         source: &GlyphSource,
-    ) -> Result<(&Face<'a>, char, f32), RenderError> {
+    ) -> Result<(&Face<'a>, GlyphId, f32), RenderError> {
         let face = usize::try_from(source.font_index)
             .ok()
             .and_then(|index| self.faces.get(index))
@@ -244,13 +256,16 @@ impl<'a> GlyphRenderer<'a> {
             .chars()
             .next()
             .ok_or(RenderError::EmptySource(letter))?;
+        let glyph_id = face
+            .glyph_index(drawn_letter)
+            .ok_or(RenderError::MissingGlyph(drawn_letter))?;
         let scale = if source.scale == 0.0 {
             1.0
         } else {
             source.scale
         };
 
-        Ok((face, drawn_letter, scale))
+        Ok((face, glyph_id, scale))
     }
 
     fn rasterize(&self, letter: char, path: &Path, advance: f32) -> RenderedGlyph {
@@ -275,30 +290,17 @@ impl<'a> GlyphRenderer<'a> {
             path,
             Transform::from_translate(translate_x, translate_y),
         );
-        let brightness = Self::brightness(&pixmap);
-
-        let Some((ink_left, ink_top, ink_width, ink_height)) =
-            Self::ink_bounds(&brightness, pixmap.width(), pixmap.height())
-        else {
-            return RenderedGlyph {
-                letter,
-                width: 0,
-                height: 0,
-                coverage: Vec::new(),
-                x_offset: 0,
-                y_offset: 0,
-                advance,
-            };
+        let Some((ink_left, ink_top, ink_width, ink_height)) = Self::ink_bounds(&pixmap) else {
+            return RenderedGlyph::empty(letter, advance);
         };
 
-        let coverage = (ink_top..ink_top + ink_height)
-            .flat_map(|row| {
-                let start = (row * pixmap.width() + ink_left) as usize;
-
-                brightness[start..start + ink_width as usize]
-                    .iter()
-                    .copied()
-            })
+        let coverage = pixmap
+            .pixels()
+            .chunks_exact(pixmap.width() as usize)
+            .skip(ink_top as usize)
+            .take(ink_height as usize)
+            .flat_map(|row| &row[ink_left as usize..(ink_left + ink_width) as usize])
+            .map(|pixel| Self::brightness(*pixel))
             .collect();
 
         RenderedGlyph {
@@ -331,7 +333,6 @@ impl<'a> GlyphRenderer<'a> {
                 pixmap.stroke_path(path, &stroke_paint, &canvas_stroke, transform, None);
                 let erase = Paint {
                     blend_mode: tiny_skia::BlendMode::Clear,
-                    anti_alias: true,
                     ..Paint::default()
                 };
                 pixmap.fill_path(path, &erase, FillRule::Winding, transform, None);
@@ -367,38 +368,36 @@ impl<'a> GlyphRenderer<'a> {
         paint
     }
 
-    /// Luma of each pixel over black, using the same weights as Pillow's grayscale conversion.
-    fn brightness(pixmap: &Pixmap) -> Vec<u8> {
-        pixmap
-            .pixels()
-            .iter()
-            .map(|pixel| {
-                let weighted = 299 * pixel.red() as u32
-                    + 587 * pixel.green() as u32
-                    + 114 * pixel.blue() as u32;
+    /// Luma of a pixel over black, using the same weights as Pillow's grayscale conversion.
+    fn brightness(pixel: PremultipliedColorU8) -> u8 {
+        let weighted = 299 * u32::from(pixel.red())
+            + 587 * u32::from(pixel.green())
+            + 114 * u32::from(pixel.blue());
 
-                ((weighted + 500) / 1000) as u8
-            })
-            .collect()
+        ((weighted + 500) / 1000) as u8
     }
 
-    fn ink_bounds(brightness: &[u8], width: u32, height: u32) -> Option<(u32, u32, u32, u32)> {
-        let mut left = width;
-        let mut top = height;
+    /// The left, top, width and height of the pixels with any brightness.
+    fn ink_bounds(pixmap: &Pixmap) -> Option<(u32, u32, u32, u32)> {
+        let mut left = pixmap.width();
+        let mut top = pixmap.height();
         let mut right = 0;
         let mut bottom = 0;
 
-        for (index, value) in brightness.iter().enumerate() {
-            if *value == 0 {
-                continue;
-            }
+        for (y, row) in (0..).zip(pixmap.pixels().chunks_exact(pixmap.width() as usize)) {
+            let mut lit = (0..)
+                .zip(row)
+                .filter(|(_, pixel)| Self::brightness(**pixel) != 0);
 
-            let x = index as u32 % width;
-            let y = index as u32 / width;
-            left = left.min(x);
+            let Some((first, _)) = lit.next() else {
+                continue;
+            };
+
+            let last = lit.last().map_or(first, |(x, _)| x);
+            left = left.min(first);
+            right = right.max(last + 1);
             top = top.min(y);
-            right = right.max(x + 1);
-            bottom = bottom.max(y + 1);
+            bottom = y + 1;
         }
 
         (right > left).then(|| (left, top, right - left, bottom - top))
@@ -477,15 +476,7 @@ impl OutlineBuilder for PathCollector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sbf;
-
-    const SAMPLE: &[u8] = include_bytes!("../tests/fixtures/comic_relief_110_stroke.sbf");
-
-    fn font_bytes() -> Vec<u8> {
-        let project = sbf::decode(SAMPLE).unwrap();
-
-        project.style.unwrap().font.unwrap().fonts.remove(0).font
-    }
+    use crate::test_support::sample_font;
 
     fn plain_style() -> GlyphStyle {
         GlyphStyle {
@@ -496,128 +487,84 @@ mod tests {
         }
     }
 
-    fn render(style: GlyphStyle, letter: char) -> RenderedGlyph {
-        let bytes = font_bytes();
-        let faces = [Face::parse(&bytes, 0).unwrap()];
+    fn outer_stroke(color: Color) -> GlyphStyle {
+        GlyphStyle {
+            stroke: Some(StrokeStyle {
+                mode: StrokeMode::Outer,
+                width: 8.0,
+                color,
+                line_join: LineJoin::Round,
+                line_cap: LineCap::Round,
+            }),
+            ..plain_style()
+        }
+    }
+
+    /// Renders with the sample font as both the main font and a fallback.
+    fn render(style: GlyphStyle, letter: char, source: Option<&GlyphSource>) -> RenderedGlyph {
+        let bytes = sample_font();
+        let faces = [
+            Face::parse(&bytes, 0).unwrap(),
+            Face::parse(&bytes, 0).unwrap(),
+        ];
 
         GlyphRenderer::new(&faces, style)
-            .render(letter, None)
+            .render(letter, source)
             .unwrap()
     }
 
+    fn source(font_index: i32, letter: &str, scale: f32) -> GlyphSource {
+        GlyphSource {
+            font_index,
+            letter: letter.to_owned(),
+            scale,
+        }
+    }
+
     #[test]
-    fn renders_glyph_below_line_top() {
-        let glyph = render(plain_style(), '0');
+    fn renders_glyphs_below_line_top_and_spaces_as_advance_only() {
+        let glyph = render(plain_style(), '0', None);
+        let space = render(plain_style(), ' ', None);
 
         assert!(!glyph.is_empty());
         assert_eq!(glyph.coverage.len(), (glyph.width * glyph.height) as usize);
         assert!(glyph.coverage.contains(&255));
         assert!(glyph.y_offset > 0 && glyph.x_offset >= 0);
         assert!(glyph.advance > glyph.width as f32 * 0.8);
+        assert!(space.is_empty() && space.advance > 0.0);
     }
 
     #[test]
-    fn renders_space_as_advance_only() {
-        let glyph = render(plain_style(), ' ');
-
-        assert!(glyph.is_empty());
-        assert!(glyph.advance > 0.0);
-    }
-
-    #[test]
-    fn outer_stroke_grows_glyph_by_its_width() {
-        let plain = render(plain_style(), '1');
-        let stroked = render(
-            GlyphStyle {
-                stroke: Some(StrokeStyle {
-                    mode: StrokeMode::Outer,
-                    width: 8.0,
-                    color: Color::WHITE,
-                    line_join: LineJoin::Round,
-                    line_cap: LineCap::Round,
-                }),
-                ..plain_style()
-            },
-            '1',
-        );
+    fn outer_stroke_grows_glyph_by_its_width_unless_it_is_dark() {
+        let plain = render(plain_style(), '1', None);
+        let stroked = render(outer_stroke(Color::WHITE), '1', None);
+        let dark = render(outer_stroke(Color::BLACK), '1', None);
 
         assert!((stroked.width as i32 - plain.width as i32 - 16).abs() <= 1);
         assert!((stroked.x_offset - (plain.x_offset - 8)).abs() <= 1);
+        assert_eq!((dark.width, dark.height), (plain.width, plain.height));
     }
 
     #[test]
-    fn dark_stroke_leaves_only_the_fill() {
-        let plain = render(plain_style(), '1');
-        let stroked = render(
-            GlyphStyle {
-                stroke: Some(StrokeStyle {
-                    mode: StrokeMode::Outer,
-                    width: 8.0,
-                    color: Color::BLACK,
-                    line_join: LineJoin::Round,
-                    line_cap: LineCap::Round,
-                }),
-                ..plain_style()
-            },
-            '1',
-        );
-
-        assert_eq!((stroked.width, stroked.height), (plain.width, plain.height));
-    }
-
-    #[test]
-    fn draws_glyph_from_source_font() {
-        let bytes = font_bytes();
-        let faces = [
-            Face::parse(&bytes, 0).unwrap(),
-            Face::parse(&bytes, 0).unwrap(),
-        ];
-        let renderer = GlyphRenderer::new(&faces, plain_style());
-        let source = GlyphSource {
-            font_index: 1,
-            letter: "7".to_owned(),
-            scale: 0.0,
-        };
-
-        let patched = renderer.render('#', Some(&source)).unwrap();
-        let seven = renderer.render('7', None).unwrap();
+    fn draws_and_scales_glyphs_from_a_source_font() {
+        let seven = render(plain_style(), '7', None);
+        let patched = render(plain_style(), '#', Some(&source(1, "7", 0.0)));
+        let halved = render(plain_style(), '#', Some(&source(0, "7", 0.5)));
 
         assert_eq!(patched.letter, '#');
         assert_eq!(patched.coverage, seven.coverage);
         assert_eq!(patched.advance, seven.advance);
-    }
-
-    #[test]
-    fn scales_source_glyph() {
-        let bytes = font_bytes();
-        let faces = [Face::parse(&bytes, 0).unwrap()];
-        let renderer = GlyphRenderer::new(&faces, plain_style());
-        let half = GlyphSource {
-            font_index: 0,
-            letter: "8".to_owned(),
-            scale: 0.5,
-        };
-
-        let full = renderer.render('8', None).unwrap();
-        let halved = renderer.render('#', Some(&half)).unwrap();
-
-        assert!((halved.height as f32 - full.height as f32 / 2.0).abs() <= 2.0);
-        assert!((halved.advance - full.advance / 2.0).abs() < 0.01);
+        assert!((halved.height as f32 - seven.height as f32 / 2.0).abs() <= 2.0);
+        assert!((halved.advance - seven.advance / 2.0).abs() < 0.01);
     }
 
     #[test]
     fn reports_missing_source_font() {
-        let bytes = font_bytes();
+        let bytes = sample_font();
         let faces = [Face::parse(&bytes, 0).unwrap()];
-        let renderer = GlyphRenderer::new(&faces, plain_style());
-        let source = GlyphSource {
-            font_index: 3,
-            letter: "x".to_owned(),
-            scale: 1.0,
-        };
 
         assert_eq!(
-            renderer.render('#', Some(&source)),
+            GlyphRenderer::new(&faces, plain_style()).render('#', Some(&source(3, "x", 1.0))),
             Err(RenderError::MissingSourceFont {
                 letter: '#',
                 font_index: 3

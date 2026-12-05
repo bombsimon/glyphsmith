@@ -3,6 +3,7 @@ mod atlas;
 mod command_line_tool;
 mod device_art;
 mod document;
+mod font_names;
 mod font_panel;
 mod font_picker;
 mod glyph_panel;
@@ -14,6 +15,8 @@ mod theme;
 use std::path::PathBuf;
 
 use app::StudioApp;
+use eframe::egui;
+use serde::de::DeserializeOwned;
 
 fn main() -> eframe::Result {
     let project_path = std::env::args_os().nth(1).map(PathBuf::from);
@@ -41,28 +44,34 @@ fn main() -> eframe::Result {
         "Glyphsmith",
         options,
         Box::new(|creation_context| {
-            let device_source = creation_context
-                .storage
-                .and_then(|storage| eframe::get_value(storage, app::DEVICE_SOURCE_KEY))
-                .unwrap_or_default();
-
-            let canvas = creation_context
-                .storage
-                .and_then(|storage| eframe::get_value(storage, app::CANVAS_KEY))
-                .unwrap_or_default();
-
-            let appearance = creation_context
-                .storage
-                .and_then(|storage| eframe::get_value(storage, app::APPEARANCE_KEY))
-                .unwrap_or_default();
+            let storage = creation_context.storage;
 
             Ok(Box::new(StudioApp::new(
                 &creation_context.egui_ctx,
                 project_path,
-                device_source,
-                canvas,
-                appearance,
+                stored(storage, app::DEVICE_SOURCE_KEY),
+                stored(storage, app::CANVAS_KEY),
+                stored(storage, app::APPEARANCE_KEY),
             )))
         }),
     )
+}
+
+/// A setting remembered from the last launch, or its default the first time.
+fn stored<T: DeserializeOwned + Default>(storage: Option<&dyn eframe::Storage>, key: &str) -> T {
+    storage
+        .and_then(|storage| eframe::get_value(storage, key))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod test_support {
+    use glyphsmith_core::sbf::{self, Project};
+
+    pub const SAMPLE: &[u8] =
+        include_bytes!("../../glyphsmith-core/tests/fixtures/comic_relief_110_stroke.sbf");
+
+    pub fn sample_project() -> Project {
+        sbf::decode(SAMPLE).unwrap()
+    }
 }

@@ -1,4 +1,5 @@
 pub mod bmfont;
+pub mod character;
 pub mod color;
 pub mod device;
 pub mod export;
@@ -8,7 +9,14 @@ pub mod installed_fonts;
 pub mod pack;
 pub mod playdate;
 pub mod project;
+pub mod project_file;
 pub mod render;
 pub mod sbf;
 pub mod screen_scale;
 pub mod target;
+
+#[cfg(test)]
+mod test_support;
+
+// The GUI looks up its own system font in the same database the font picker reads.
+pub use fontdb;

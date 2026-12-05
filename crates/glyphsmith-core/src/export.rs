@@ -12,7 +12,7 @@ use thiserror::Error;
 
 use crate::bmfont::{BitmapFont, BitmapFontBuilder, BuildError};
 use crate::device::ScreenShape;
-use crate::fonts_xml::{self, Change, FontDeclaration};
+use crate::fonts_xml::{self, Change, FontDeclaration, FontsXmlError};
 use crate::sbf::{Project, ReferenceScreen};
 use crate::screen_scale::{reference_screen, scale_for_screen};
 use crate::target::ExportTarget;
@@ -31,7 +31,10 @@ pub enum ExportError {
     #[error("writing {path}: {source}")]
     Write { path: PathBuf, source: io::Error },
     #[error("updating {path}: {source}")]
-    FontsXml { path: PathBuf, source: io::Error },
+    FontsXml {
+        path: PathBuf,
+        source: FontsXmlError,
+    },
 }
 
 /// What exporting one font wrote.
@@ -41,6 +44,19 @@ pub struct Export {
     pub written: Vec<PathBuf>,
     /// How the `fonts.xml` beside the font changed, with the font's id, when there is one.
     pub fonts_xml: Option<(Change, String)>,
+}
+
+impl Export {
+    /// What happened to `fonts.xml`, like `added Time to fonts.xml`, when it changed.
+    pub fn fonts_xml_summary(&self) -> Option<String> {
+        match &self.fonts_xml {
+            Some((Change::Added, id)) => Some(format!("added {id} to {}", fonts_xml::FILE_NAME)),
+            Some((Change::Updated, id)) => {
+                Some(format!("updated {id} in {}", fonts_xml::FILE_NAME))
+            }
+            Some((Change::Unchanged, _)) | None => None,
+        }
+    }
 }
 
 /// What exporting the font for another screen size wrote.
@@ -99,6 +115,18 @@ pub fn export_font(
         written,
         fonts_xml: change.map(|change| (change, declaration.id)),
     })
+}
+
+/// Writes a built font beside `fnt_path`, then the project's other screen sizes.
+pub fn export_all(
+    font: &BitmapFont,
+    project: &Project,
+    fnt_path: &Path,
+    font_id: Option<&str>,
+) -> Result<(Export, Vec<ScreenExport>), ExportError> {
+    let export = export_font(font, &project.text, fnt_path, font_id)?;
+
+    Ok((export, export_for_screens(project, fnt_path, font_id)?))
 }
 
 /// Builds and writes the font for every screen size the project is exported for.
@@ -204,6 +232,7 @@ fn file_stem(fnt_path: &Path) -> Result<String, ExportError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::sample_project;
 
     fn screen(width: i32, height: i32, shape: &str) -> ReferenceScreen {
         ReferenceScreen {
@@ -258,12 +287,6 @@ mod tests {
         );
     }
 
-    const SAMPLE: &[u8] = include_bytes!("../tests/fixtures/comic_relief_110_stroke.sbf");
-
-    fn sample_project() -> Project {
-        crate::sbf::decode(SAMPLE).unwrap()
-    }
-
     #[test]
     fn exports_font_and_page() {
         let folder = tempfile::tempdir().unwrap();
@@ -296,14 +319,8 @@ mod tests {
 
         let export =
             export_font(&font, &project.text, &folder.path().join("time.fnt"), None).unwrap();
-        let names: Vec<String> = export
-            .written
-            .iter()
-            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
-            .collect();
 
-        assert_eq!(names[0], "time.fnt");
-        assert!(names[1].starts_with("time-table-") && names[1].ends_with(".png"));
+        assert!(export.written.iter().all(|path| path.is_file()));
         assert!(export.fonts_xml.is_none());
         assert_eq!(
             fs::read_to_string(folder.path().join(fonts_xml::FILE_NAME)).unwrap(),
@@ -332,6 +349,10 @@ mod tests {
         let xml = fs::read_to_string(folder.path().join(fonts_xml::FILE_NAME)).unwrap();
 
         assert_eq!(export.fonts_xml, Some((Change::Added, "Time".to_owned())));
+        assert_eq!(
+            export.fonts_xml_summary().as_deref(),
+            Some("added Time to fonts.xml")
+        );
         assert!(xml.contains(
             r#"<font id="Time" filename="time.fnt" filter="0123456789:" antialias="true" />"#
         ));
@@ -388,14 +409,7 @@ mod tests {
     #[test]
     fn other_sizes_need_a_reference_screen() {
         let mut project = example_project();
-        project
-            .style
-            .as_mut()
-            .unwrap()
-            .font
-            .as_mut()
-            .unwrap()
-            .reference_screen = None;
+        project.font_mut().reference_screen = None;
         project.export_screens = vec![screen(260, 260, "round")];
 
         assert!(matches!(

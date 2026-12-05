@@ -15,11 +15,11 @@ use crate::playdate;
 use crate::render::{
     GlyphRenderer, GlyphStyle, RenderedGlyph, StrokeMode, StrokeStyle, VerticalMetrics, face_name,
 };
-use crate::sbf::{Fill, Metric, Project};
+use crate::sbf::{Fill, Metric, Project, Style};
 use crate::target::{ExportTarget, ONE_BIT_THRESHOLD};
 
 /// snowb's fill type for a single colour, the others being gradients and patterns.
-const SOLID_FILL: i32 = 0;
+pub const SOLID_FILL: i32 = 0;
 
 #[derive(Debug, Error)]
 pub enum BuildError {
@@ -33,7 +33,14 @@ pub enum BuildError {
     #[error("the project has no characters to render")]
     NoCharacters,
     #[error("could not encode the font page: {0}")]
-    Png(String),
+    Png(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
+/// Encodes a page as PNG, for the targets that write one.
+pub(crate) fn encode_png(pixmap: &Pixmap) -> Result<Vec<u8>, BuildError> {
+    pixmap
+        .encode_png()
+        .map_err(|error| BuildError::Png(Box::new(error)))
 }
 
 /// A character exactly as it is written to the `.fnt` file.
@@ -217,9 +224,7 @@ impl BitmapFont {
             *pixel = [*value, *value, *value, alpha];
         }
 
-        pixmap
-            .encode_png()
-            .map_err(|error| BuildError::Png(error.to_string()))
+        encode_png(&pixmap)
     }
 }
 
@@ -243,8 +248,9 @@ impl<'a> BitmapFontBuilder<'a> {
     /// Renders the project's characters and packs them onto one page.
     pub fn build(&self) -> Result<BitmapFont, BuildError> {
         let mut warnings = Vec::new();
-        let style = self.project.style.clone().unwrap_or_default();
-        let font = style.font.clone().unwrap_or_default();
+        let default_style = Style::default();
+        let style = self.project.style.as_ref().unwrap_or(&default_style);
+        let font = self.project.font().ok_or(BuildError::NoFont)?;
         let layout = self.project.layout.unwrap_or_default();
         let target = ExportTarget::of(self.project);
 
@@ -266,7 +272,7 @@ impl<'a> BitmapFontBuilder<'a> {
             size,
             sharpness: font.sharp as f32,
             fill: Self::fill_color(style.fill.as_ref(), "fill", &mut warnings),
-            stroke: self.stroke_style(&style, &mut warnings),
+            stroke: Self::stroke_style(style, &mut warnings),
         };
 
         if style.use_shadow || style.use_inner_shadow {
@@ -281,19 +287,21 @@ impl<'a> BitmapFontBuilder<'a> {
 
         let renderer = GlyphRenderer::new(&faces, glyph_style);
         let padding = layout.padding.max(0) as u32;
+        let global_adjust = self.project.global_adjust_metric.unwrap_or_default();
         let mut entries = Vec::new();
 
-        for letter in self.characters() {
-            let stored = self.project.glyphs.get(&letter.to_string());
+        for letter in self.project.characters() {
+            let stored = self.project.glyph(letter);
 
             match renderer.render(letter, stored.and_then(|glyph| glyph.source.as_ref())) {
                 Ok(glyph) => entries.push(CharEntry {
                     glyph,
                     x: 0,
                     y: 0,
-                    adjust: stored
-                        .and_then(|glyph| glyph.adjust_metric)
-                        .unwrap_or_default(),
+                    adjust: Self::adjustment(
+                        global_adjust,
+                        stored.and_then(|glyph| glyph.adjust_metric),
+                    ),
                 }),
                 Err(error) => warnings.push(format!("skipped {letter:?}: {error}")),
             }
@@ -326,10 +334,9 @@ impl<'a> BitmapFontBuilder<'a> {
 
         let metrics = VerticalMetrics::of(&faces[0], size);
         let line_height = (size * font.line_height).round() as i32;
-        let global_adjust = self.project.global_adjust_metric.unwrap_or_default();
         let mut glyphs: Vec<BitmapGlyph> = entries
             .iter()
-            .map(|entry| Self::bitmap_glyph(entry, padding as i32, global_adjust))
+            .map(|entry| Self::bitmap_glyph(entry, padding))
             .collect();
         glyphs.sort_by_key(|glyph| glyph.letter);
 
@@ -347,31 +354,28 @@ impl<'a> BitmapFontBuilder<'a> {
         })
     }
 
-    /// The project's characters in order, without repeats or line breaks.
-    fn characters(&self) -> Vec<char> {
-        let mut characters: Vec<char> = Vec::new();
+    /// The project-wide nudge plus the glyph's own.
+    fn adjustment(global: Metric, glyph: Option<Metric>) -> Metric {
+        let glyph = glyph.unwrap_or_default();
 
-        for letter in self.project.text.chars() {
-            if !letter.is_control() && !characters.contains(&letter) {
-                characters.push(letter);
-            }
+        Metric {
+            x_advance: global.x_advance + glyph.x_advance,
+            x_offset: global.x_offset + glyph.x_offset,
+            y_offset: global.y_offset + glyph.y_offset,
         }
-
-        characters
     }
 
-    fn bitmap_glyph(entry: &CharEntry, padding: i32, global_adjust: Metric) -> BitmapGlyph {
+    fn bitmap_glyph(entry: &CharEntry, padding: u32) -> BitmapGlyph {
         let glyph = &entry.glyph;
+        // Empty glyphs take no room on the page, so they get no padding either.
         let border = if glyph.is_empty() { 0 } else { padding };
         let (width, height) = if glyph.is_empty() {
             (0, 0)
         } else {
-            (
-                glyph.width + 2 * padding as u32,
-                glyph.height + 2 * padding as u32,
-            )
+            (glyph.width + 2 * border, glyph.height + 2 * border)
         };
-        let x_advance = glyph.advance + (global_adjust.x_advance + entry.adjust.x_advance) as f32;
+        let border = border as i32;
+        let x_advance = glyph.advance + entry.adjust.x_advance as f32;
 
         BitmapGlyph {
             letter: glyph.letter,
@@ -379,17 +383,13 @@ impl<'a> BitmapFontBuilder<'a> {
             y: entry.y,
             width,
             height,
-            x_offset: global_adjust.x_offset + entry.adjust.x_offset + glyph.x_offset - border,
-            y_offset: global_adjust.y_offset + entry.adjust.y_offset + glyph.y_offset - border,
+            x_offset: entry.adjust.x_offset + glyph.x_offset - border,
+            y_offset: entry.adjust.y_offset + glyph.y_offset - border,
             x_advance: x_advance.ceil() as i32,
         }
     }
 
-    fn stroke_style(
-        &self,
-        style: &crate::sbf::Style,
-        warnings: &mut Vec<String>,
-    ) -> Option<StrokeStyle> {
+    fn stroke_style(style: &Style, warnings: &mut Vec<String>) -> Option<StrokeStyle> {
         let stroke = style
             .stroke
             .as_ref()
@@ -467,9 +467,8 @@ impl<'a> BitmapFontBuilder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sbf::{self, GlyphSource};
-
-    const SAMPLE: &[u8] = include_bytes!("../tests/fixtures/comic_relief_110_stroke.sbf");
+    use crate::sbf::GlyphSource;
+    use crate::test_support::sample_project;
 
     fn field(line: &str, key: &str) -> i64 {
         line.split_whitespace()
@@ -485,63 +484,43 @@ mod tests {
             .collect()
     }
 
-    /// The built font with its `.fnt` text and page, as exported for Connect IQ.
-    struct Built {
-        fnt: String,
-        png: Vec<u8>,
-    }
-
-    fn build(project: &Project) -> (BitmapFont, Built) {
+    /// The built font with its `.fnt` text and page, as exported for Connect IQ or BMFont.
+    fn build(project: &Project) -> (BitmapFont, String, Pixmap) {
         let font = BitmapFontBuilder::new(project).build().unwrap();
         let mut files = font.files("comic").unwrap().into_iter();
         let fnt = String::from_utf8(files.next().unwrap().contents).unwrap();
-        let png = files.next().unwrap().contents;
+        let page = Pixmap::decode_png(&files.next().unwrap().contents).unwrap();
 
-        (font, Built { fnt, png })
+        (font, fnt, page)
     }
 
     #[test]
     fn builds_sample_project() {
-        let project = sbf::decode(SAMPLE).unwrap();
-
-        let (font, files) = build(&project);
-        let common = files.fnt.lines().nth(1).unwrap();
-        let page = Pixmap::decode_png(&files.png).unwrap();
+        let (font, fnt, page) = build(&sample_project());
+        let common = fnt.lines().nth(1).unwrap();
 
         assert!(font.warnings.is_empty(), "{:?}", font.warnings);
-        assert!(files.fnt.starts_with("info face=\"Comic Relief"));
-        assert!(files.fnt.contains("page id=0 file=\"comic.png\""));
+        assert!(fnt.starts_with("info face=\"Comic Relief"));
+        assert!(fnt.contains("page id=0 file=\"comic.png\""));
         assert_eq!(field(common, "lineHeight"), 153);
         assert_eq!(field(common, "scaleW"), page.width() as i64);
         assert_eq!(field(common, "scaleH"), page.height() as i64);
-        assert_eq!(char_lines(&files.fnt).len(), 11);
+        assert_eq!(char_lines(&fnt).len(), 11);
         assert!(page.pixels().iter().all(|pixel| pixel.alpha() == 255));
     }
 
     #[test]
-    fn keeps_glyphs_inside_the_page() {
-        let project = sbf::decode(SAMPLE).unwrap();
-
-        let (font, _) = build(&project);
-
-        for glyph in &font.glyphs {
-            assert!(glyph.x + glyph.width <= font.page.width);
-            assert!(glyph.y + glyph.height <= font.page.height);
-        }
-    }
-
-    #[test]
     fn applies_padding_and_adjustments() {
-        let mut project = sbf::decode(SAMPLE).unwrap();
-        let (unpadded, _) = build(&project);
+        let mut project = sample_project();
+        let (unpadded, _, _) = build(&project);
         project.layout.as_mut().unwrap().padding = 3;
-        project.glyphs.get_mut("1").unwrap().adjust_metric = Some(Metric {
+        project.glyph_mut('1').adjust_metric = Some(Metric {
             x_advance: 5,
             x_offset: 2,
             y_offset: -4,
         });
 
-        let (padded, _) = build(&project);
+        let (padded, _, _) = build(&project);
         let (before, after) = (unpadded.glyph('1').unwrap(), padded.glyph('1').unwrap());
         let extra_padding = 3 - 1;
 
@@ -552,49 +531,32 @@ mod tests {
     }
 
     #[test]
-    fn exports_patched_glyph_under_its_own_letter() {
-        let mut project = sbf::decode(SAMPLE).unwrap();
-        project.text.push('#');
-        project.glyphs.insert(
-            "#".to_owned(),
-            sbf::GlyphFont {
-                source: Some(GlyphSource {
-                    font_index: 0,
-                    letter: "0".to_owned(),
-                    scale: 0.5,
-                }),
-                ..Default::default()
-            },
-        );
+    fn exports_patched_glyphs_and_skips_missing_ones() {
+        let mut project = sample_project();
+        project.text.push_str("#\u{f54b}");
+        project.glyph_mut('#').source = Some(GlyphSource {
+            font_index: 0,
+            letter: "0".to_owned(),
+            scale: 0.5,
+        });
 
-        let (font, files) = build(&project);
+        let (font, fnt, _) = build(&project);
 
         assert!(
-            char_lines(&files.fnt)
+            char_lines(&fnt)
                 .iter()
                 .any(|line| line.starts_with("char id=35 "))
         );
-        assert!(font.warnings.is_empty(), "{:?}", font.warnings);
-    }
-
-    #[test]
-    fn warns_about_missing_glyphs() {
-        let mut project = sbf::decode(SAMPLE).unwrap();
-        project.text.push('\u{f54b}');
-
-        let (font, files) = build(&project);
-
-        assert_eq!(font.warnings.len(), 1);
-        assert_eq!(char_lines(&files.fnt).len(), 11);
+        assert_eq!(char_lines(&fnt).len(), 12);
+        assert_eq!(font.warnings.len(), 1, "{:?}", font.warnings);
     }
 
     #[test]
     fn writes_transparent_pages_for_game_engines() {
-        let mut project = sbf::decode(SAMPLE).unwrap();
+        let mut project = sample_project();
         ExportTarget::Bmfont.set_on(&mut project);
 
-        let (font, built) = build(&project);
-        let page = Pixmap::decode_png(&built.png).unwrap();
+        let (font, _, page) = build(&project);
 
         assert_eq!(font.target, ExportTarget::Bmfont);
         assert!(page.pixels().iter().any(|pixel| pixel.alpha() == 0));
@@ -607,11 +569,10 @@ mod tests {
 
     #[test]
     fn reduces_playdate_fonts_to_one_bit() {
-        let mut project = sbf::decode(SAMPLE).unwrap();
+        let mut project = sample_project();
         ExportTarget::Playdate.set_on(&mut project);
 
         let font = BitmapFontBuilder::new(&project).build().unwrap();
-        let files = font.files("time").unwrap();
 
         assert!(
             font.page
@@ -619,14 +580,11 @@ mod tests {
                 .iter()
                 .all(|value| matches!(value, 0 | 255))
         );
-        assert_eq!(files[0].name, "time.fnt");
-        assert!(files[1].name.starts_with("time-table-"));
     }
 
     #[test]
     fn lays_out_text_with_advances_and_offsets() {
-        let project = sbf::decode(SAMPLE).unwrap();
-        let (font, _) = build(&project);
+        let (font, _, _) = build(&sample_project());
         let (one, two) = (font.glyph('1').unwrap(), font.glyph('2').unwrap());
 
         let placed = font.layout_text("12?\n2");

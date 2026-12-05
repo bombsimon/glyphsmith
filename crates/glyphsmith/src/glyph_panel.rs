@@ -1,11 +1,10 @@
 //! Picking a glyph and adjusting it, including drawing it from another font.
 
-use egui::{ComboBox, DragValue, Ui, Vec2, vec2};
-use glyphsmith_core::render::font_file_name;
+use eframe::egui::{self, ComboBox, DragValue, Ui, Vec2, vec2};
+use glyphsmith_core::character;
 use glyphsmith_core::sbf::{GlyphSource, Metric, Project};
 
 use crate::atlas::{BuiltFont, GLYPH_TILE_SIZE};
-use crate::text_input::{describe_character, parse_character};
 use crate::theme;
 
 const DEFAULT_SOURCE_SCALE: f32 = 1.0;
@@ -31,6 +30,7 @@ impl GlyphPanel {
         &mut self,
         ui: &mut Ui,
         project: &mut Project,
+        font_names: &[String],
         built: Option<&BuiltFont>,
     ) -> bool {
         let Some(letter) = self
@@ -42,48 +42,41 @@ impl GlyphPanel {
             return false;
         };
 
-        let font_names: Vec<String> = project
-            .style
-            .as_ref()
-            .and_then(|style| style.font.as_ref())
-            .map(|font| {
-                font.fonts
-                    .iter()
-                    .map(|resource| font_file_name(&resource.font))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let glyph = project.glyphs.entry(letter.to_string()).or_default();
+        let glyph = project.glyph_mut(letter);
         let mut changed = false;
 
-        theme::section(ui, &format!("Glyph {}", describe_character(letter)), |ui| {
-            if let Some(built) = built {
-                ui.horizontal(|ui| {
-                    built.glyph_tile(ui, letter, false, glyph.source.is_some());
+        theme::section(
+            ui,
+            &format!("Glyph {}", character::describe(letter)),
+            |ui| {
+                if let Some(built) = built {
+                    ui.horizontal(|ui| {
+                        built.glyph_tile(ui, letter, false, glyph.source.is_some());
 
-                    if let Some(glyph) = built.font.glyph(letter) {
-                        theme::caption(
-                            ui,
-                            format!(
-                                "{} × {} px\nAdvance {}, offset {}, {}",
-                                glyph.width,
-                                glyph.height,
-                                glyph.x_advance,
-                                glyph.x_offset,
-                                glyph.y_offset
-                            ),
-                        );
-                    }
-                });
-            }
-        });
+                        if let Some(glyph) = built.font.glyph(letter) {
+                            theme::caption(
+                                ui,
+                                format!(
+                                    "{} × {} px\nAdvance {}, offset {}, {}",
+                                    glyph.width,
+                                    glyph.height,
+                                    glyph.x_advance,
+                                    glyph.x_offset,
+                                    glyph.y_offset
+                                ),
+                            );
+                        }
+                    });
+                }
+            },
+        );
 
         theme::section(ui, "Adjust", |ui| {
             changed |= Self::metrics(ui, glyph.adjust_metric.get_or_insert_default());
         });
 
         theme::section(ui, "Source", |ui| {
-            changed |= self.source(ui, letter, &mut glyph.source, &font_names);
+            changed |= self.source(ui, letter, &mut glyph.source, font_names);
         });
 
         changed
@@ -91,15 +84,7 @@ impl GlyphPanel {
 
     /// Every glyph of the font as a tile, for picking one.
     pub fn grid(&mut self, ui: &mut Ui, project: &Project, built: Option<&BuiltFont>) {
-        let mut letters: Vec<char> = Vec::new();
-
-        for letter in project.text.chars().filter(|letter| !letter.is_control()) {
-            if !letters.contains(&letter) {
-                letters.push(letter);
-            }
-        }
-
-        if letters.is_empty() {
+        if project.characters().next().is_none() {
             theme::caption(ui, "Add characters to see their glyphs.");
 
             return;
@@ -108,16 +93,15 @@ impl GlyphPanel {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
 
-            for letter in letters {
+            for letter in project.characters() {
                 let patched = project
-                    .glyphs
-                    .get(&letter.to_string())
+                    .glyph(letter)
                     .is_some_and(|glyph| glyph.source.is_some());
                 let selected = self.selected == Some(letter);
                 let response = match built {
                     Some(built) => built.glyph_tile(ui, letter, selected, patched),
                     None => ui.add(
-                        egui::Button::selectable(selected, describe_character(letter))
+                        egui::Button::selectable(selected, character::describe(letter))
                             .min_size(Vec2::splat(GLYPH_TILE_SIZE)),
                     ),
                 };
@@ -130,24 +114,30 @@ impl GlyphPanel {
     }
 
     fn metrics(ui: &mut Ui, metric: &mut Metric) -> bool {
+        let unlimited = i32::MIN..=i32::MAX;
         let mut changed = false;
 
-        theme::property_row(ui, "Move right", |ui| {
-            changed |= ui
-                .add(DragValue::new(&mut metric.x_offset).suffix(" px"))
-                .changed();
-        });
-        theme::property_row(ui, "Move down", |ui| {
-            changed |= ui
-                .add(DragValue::new(&mut metric.y_offset).suffix(" px"))
-                .changed();
-        });
-        theme::property_row(ui, "Extra advance", |ui| {
-            changed |= ui
-                .add(DragValue::new(&mut metric.x_advance).suffix(" px"))
-                .on_hover_text("Space added after the glyph")
-                .changed();
-        });
+        changed |= theme::pixel_field(
+            ui,
+            "Move right",
+            &mut metric.x_offset,
+            unlimited.clone(),
+            "Moves the glyph right, or left when negative",
+        );
+        changed |= theme::pixel_field(
+            ui,
+            "Move down",
+            &mut metric.y_offset,
+            unlimited.clone(),
+            "Moves the glyph down, or up when negative",
+        );
+        changed |= theme::pixel_field(
+            ui,
+            "Extra advance",
+            &mut metric.x_advance,
+            unlimited,
+            "Space added after the glyph",
+        );
 
         changed
     }
@@ -185,16 +175,16 @@ impl GlyphPanel {
                 .letter
                 .chars()
                 .next()
-                .map(describe_character)
+                .map(character::describe)
                 .unwrap_or_default();
             self.source_text_glyph = Some(letter);
         }
 
         theme::property_row(ui, "Font", |ui| {
-            let selected_name = font_names
-                .get(source.font_index as usize)
-                .cloned()
-                .unwrap_or_else(|| "Missing font".to_owned());
+            let selected_name = usize::try_from(source.font_index)
+                .ok()
+                .and_then(|index| font_names.get(index))
+                .map_or("Missing font", String::as_str);
             ComboBox::from_id_salt("source-font")
                 .selected_text(selected_name)
                 .width(ui.available_width())
@@ -214,9 +204,9 @@ impl GlyphPanel {
                 .on_hover_text("A character, or a code point like U+F004 for icon fonts");
 
             if response.changed()
-                && let Some(character) = parse_character(&self.source_text)
+                && let Some(letter) = character::parse(&self.source_text)
             {
-                source.letter = character.to_string();
+                source.letter = letter.to_string();
                 changed = true;
             }
         });

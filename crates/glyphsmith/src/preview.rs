@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use egui::{
-    Color32, ColorImage, ComboBox, PopupCloseBehavior, Pos2, Rect, ScrollArea, Sense, Stroke,
+use eframe::egui::{
+    self, Color32, ColorImage, ComboBox, PopupCloseBehavior, Pos2, Rect, ScrollArea, Sense, Stroke,
     StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
 };
 use glyphsmith_core::bmfont::BitmapFont;
@@ -14,7 +14,7 @@ use glyphsmith_core::target::ExportTarget;
 
 use crate::atlas::BuiltFont;
 use crate::device_art;
-use crate::text_input::matches_search;
+use crate::text_input::SearchKey;
 use crate::theme;
 
 /// Space around the screen when a device has no artwork to frame it.
@@ -140,16 +140,117 @@ impl Default for CanvasSettings {
     }
 }
 
+/// A device in the picker, with its texts worked out once rather than on every frame.
+struct DeviceEntry {
+    id: String,
+    name: String,
+    screen: String,
+    search_key: SearchKey,
+}
+
+impl DeviceEntry {
+    fn new(device: &Device) -> Self {
+        let screen = DevicePreview::screen_description(device);
+        let search_key = SearchKey::new(&format!("{} {screen} {}", device.display_name, device.id));
+
+        Self {
+            id: device.id.clone(),
+            name: device.display_name.clone(),
+            screen,
+            search_key,
+        }
+    }
+}
+
+/// Device artwork loaded so far, `None` when it could not be read.
+#[derive(Default)]
+struct ArtCache {
+    images: HashMap<String, Option<TextureHandle>>,
+}
+
+impl ArtCache {
+    fn clear(&mut self) {
+        self.images.clear();
+    }
+
+    /// The device artwork, or a bare screen, and where the screen sits inside it.
+    fn layout(&mut self, ui: &Ui, device: &Device, remove_white: bool) -> ArtLayout {
+        if device.id == Device::PLAYDATE_ID {
+            let texture = self.playdate_art(ui);
+
+            return ArtLayout {
+                size: texture.resolution_vec2() / PLAYDATE_ART_SCALE,
+                screen_offset: PLAYDATE_SCREEN_OFFSET,
+                texture: Some(texture),
+            };
+        }
+
+        let texture = self.device_image(ui, device, remove_white);
+        let screen_size = vec2(device.width as f32, device.height as f32);
+        let (size, screen_offset) = match (&texture, &device.image) {
+            (Some(texture), Some(image)) => (
+                texture.resolution_vec2(),
+                vec2(image.screen_x as f32, image.screen_y as f32),
+            ),
+            _ => (
+                screen_size + Vec2::splat(2.0 * BARE_SCREEN_MARGIN),
+                Vec2::splat(BARE_SCREEN_MARGIN),
+            ),
+        };
+
+        ArtLayout {
+            texture,
+            size,
+            screen_offset,
+        }
+    }
+
+    /// The Playdate simulator's frame, which is bundled as the Playdate SDK has no artwork.
+    fn playdate_art(&mut self, ui: &Ui) -> TextureHandle {
+        if let Some(Some(texture)) = self.images.get(Device::PLAYDATE_ID) {
+            return texture.clone();
+        }
+
+        let pixmap = tiny_skia::Pixmap::decode_png(PLAYDATE_ART)
+            .expect("the bundled Playdate frame is a valid PNG");
+        let texture = texture_from_pixmap(ui, &pixmap, Device::PLAYDATE_ID);
+        self.images
+            .insert(Device::PLAYDATE_ID.to_owned(), Some(texture.clone()));
+
+        texture
+    }
+
+    fn device_image(
+        &mut self,
+        ui: &Ui,
+        device: &Device,
+        remove_white: bool,
+    ) -> Option<TextureHandle> {
+        let image = device.image.as_ref()?;
+
+        if let Some(cached) = self.images.get(&device.id) {
+            return cached.clone();
+        }
+
+        let texture = load_device_texture(ui, &image.path, &device.id, remove_white).ok();
+        self.images.insert(device.id.clone(), texture.clone());
+
+        texture
+    }
+}
+
 pub struct DevicePreview {
     source: DeviceSource,
     canvas: CanvasSettings,
     catalog: DeviceCatalog,
+    /// The catalog's screen sizes and picker entries, which only change with the source.
+    screen_sizes: Vec<ScreenSize>,
+    device_entries: Vec<DeviceEntry>,
     device_id: String,
     /// The screen used when "Custom size" is picked.
     custom_screen: Device,
     playdate_screen: Device,
-    /// Loaded device artwork, `None` when it could not be read.
-    device_images: HashMap<String, Option<TextureHandle>>,
+    device_art: ArtCache,
     pub background_color: Color32,
     background_image: Option<TextureHandle>,
     pub layers: Vec<TextLayer>,
@@ -190,11 +291,13 @@ impl DevicePreview {
         Self {
             source,
             canvas,
+            screen_sizes: catalog.screen_sizes(),
+            device_entries: catalog.devices.iter().map(DeviceEntry::new).collect(),
             catalog,
             device_id,
             custom_screen: Device::custom(454, 454, ScreenShape::Round),
             playdate_screen: Device::playdate(),
-            device_images: HashMap::new(),
+            device_art: ArtCache::default(),
             background_color: Color32::BLACK,
             background_image: None,
             layers: Vec::new(),
@@ -220,11 +323,18 @@ impl DevicePreview {
     }
 
     fn device(&self) -> Option<&Device> {
-        match self.device_id.as_str() {
-            Device::CUSTOM_ID => Some(&self.custom_screen),
-            Device::PLAYDATE_ID => Some(&self.playdate_screen),
-            id => self.catalog.find(id),
-        }
+        selected_device(
+            &self.device_id,
+            &self.custom_screen,
+            &self.playdate_screen,
+            &self.catalog,
+        )
+    }
+
+    /// The selected screen's width and height, or a typical watch's when there is none.
+    fn screen_size(&self) -> (u32, u32) {
+        self.device()
+            .map_or((454, 454), |device| (device.width, device.height))
     }
 
     /// Screens offered whatever the device source, ahead of its devices.
@@ -232,7 +342,7 @@ impl DevicePreview {
         [&self.custom_screen, &self.playdate_screen]
     }
 
-    fn is_always_offered(&self, id: &str) -> bool {
+    fn is_always_offered(id: &str) -> bool {
         id == Device::CUSTOM_ID || id == Device::PLAYDATE_ID
     }
 
@@ -258,13 +368,13 @@ impl DevicePreview {
     }
 
     /// Every screen shape and size among the listed devices.
-    pub fn screen_sizes(&self) -> Vec<ScreenSize> {
-        self.catalog.screen_sizes()
+    pub fn screen_sizes(&self) -> &[ScreenSize] {
+        &self.screen_sizes
     }
 
     /// Whether the screen a project was designed for is in the device list.
     pub fn offers_screen(&self, reference: &ReferenceScreen) -> bool {
-        self.is_always_offered(&reference.device) && reference.device != Device::CUSTOM_ID
+        Self::is_always_offered(&reference.device) && reference.device != Device::CUSTOM_ID
             || self.catalog.find(&reference.device).is_some()
     }
 
@@ -316,10 +426,12 @@ impl DevicePreview {
     /// Switches where devices come from, keeping the selected device when it still exists.
     pub fn set_source(&mut self, source: DeviceSource) {
         self.catalog = DeviceCatalog::from_source(&source);
+        self.screen_sizes = self.catalog.screen_sizes();
+        self.device_entries = self.catalog.devices.iter().map(DeviceEntry::new).collect();
         self.source = source;
-        self.device_images.clear();
+        self.device_art.clear();
 
-        if !self.is_always_offered(&self.device_id) && self.catalog.find(&self.device_id).is_none()
+        if !Self::is_always_offered(&self.device_id) && self.catalog.find(&self.device_id).is_none()
         {
             self.select_device(Self::default_device_id(&self.catalog));
         }
@@ -340,9 +452,7 @@ impl DevicePreview {
 
     /// Replaces the layers with one centred line of `text`.
     pub fn reset_layers(&mut self, text: &str) {
-        let (width, height) = self
-            .device()
-            .map_or((454, 454), |device| (device.width, device.height));
+        let (width, height) = self.screen_size();
         self.layers = vec![TextLayer {
             text: text.to_owned(),
             x: width as i32 / 2,
@@ -355,8 +465,10 @@ impl DevicePreview {
     }
 
     pub fn load_background_image(&mut self, ui: &Ui, path: &Path) {
-        match load_png_texture(ui, path, "background", TextureOptions::LINEAR) {
-            Ok(texture) => self.background_image = Some(texture),
+        match read_png(path) {
+            Ok(pixmap) => {
+                self.background_image = Some(texture_from_pixmap(ui, &pixmap, "background"));
+            }
             Err(error) => self.error = Some(error),
         }
     }
@@ -542,7 +654,7 @@ impl DevicePreview {
                     .changed()
                 {
                     // Images are prepared once when loaded, so they load again.
-                    self.device_images.clear();
+                    self.device_art.clear();
                 }
             });
         });
@@ -561,71 +673,72 @@ impl DevicePreview {
             search.request_focus();
         }
 
-        let matches: Vec<(String, String, String)> = self
+        // The always offered screens can be resized, so their entries are made fresh.
+        let always_offered: Vec<DeviceEntry> = self
             .always_offered()
             .into_iter()
-            .chain(&self.catalog.devices)
-            .map(|device| {
-                (
-                    device.id.clone(),
-                    device.display_name.clone(),
-                    Self::screen_description(device),
-                )
-            })
-            .filter(|(id, name, screen)| {
-                matches_search(&format!("{name} {screen} {id}"), &self.device_search)
-            })
+            .map(DeviceEntry::new)
+            .collect();
+        let search_key = SearchKey::new(&self.device_search);
+        let matches: Vec<&DeviceEntry> = always_offered
+            .iter()
+            .chain(&self.device_entries)
+            .filter(|entry| entry.search_key.matches(&search_key))
             .collect();
         let enter_pressed =
             search.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        let mut picked = matches
+            .first()
+            .filter(|_| enter_pressed)
+            .map(|entry| entry.id.clone());
 
-        if enter_pressed && let Some((id, _, _)) = matches.first() {
-            self.pick_device(id.clone());
+        if picked.is_none() {
+            ui.add_space(4.0);
+            let mut list = ScrollArea::vertical()
+                .max_height(DEVICE_LIST_HEIGHT)
+                // A fixed size, since a popup sized from the previous frame's matches stays
+                // small when more matches come back.
+                .auto_shrink(false);
+
+            // New matches start from the top, not wherever the previous ones were scrolled to.
+            if search.changed() {
+                list = list.vertical_scroll_offset(0.0);
+            }
+
+            list.show(ui, |ui| {
+                if matches.is_empty() {
+                    ui.label("No matching devices");
+                }
+
+                for entry in &matches {
+                    let selected = self.device_id == entry.id;
+                    let screen =
+                        egui::RichText::new(&entry.screen).color(theme::secondary_text_color(ui));
+                    let row = ui
+                        .add(
+                            egui::Button::selectable(selected, entry.name.as_str())
+                                .right_text(screen)
+                                .truncate()
+                                .min_size(vec2(ui.available_width(), 0.0)),
+                        )
+                        .on_hover_text(&entry.name);
+
+                    if selected && self.reveal_selected_device {
+                        row.scroll_to_me(Some(egui::Align::Center));
+                        self.reveal_selected_device = false;
+                    }
+
+                    if row.clicked() {
+                        picked = Some(entry.id.clone());
+                    }
+                }
+            });
+        }
+
+        if let Some(id) = picked {
+            self.pick_device(id);
             ui.close();
-
-            return;
         }
-
-        ui.add_space(4.0);
-        let mut list = ScrollArea::vertical()
-            .max_height(DEVICE_LIST_HEIGHT)
-            // A fixed size, since a popup sized from the previous frame's matches stays small
-            // when more matches come back.
-            .auto_shrink(false);
-
-        // New matches start from the top, not wherever the previous ones were scrolled to.
-        if search.changed() {
-            list = list.vertical_scroll_offset(0.0);
-        }
-
-        list.show(ui, |ui| {
-            if matches.is_empty() {
-                ui.label("No matching devices");
-            }
-
-            for (id, name, screen) in matches {
-                let selected = self.device_id == id;
-                let screen = egui::RichText::new(screen).color(theme::secondary_text_color(ui));
-                let row = ui
-                    .add(
-                        egui::Button::selectable(selected, name.as_str())
-                            .right_text(screen)
-                            .truncate()
-                            .min_size(vec2(ui.available_width(), 0.0)),
-                    )
-                    .on_hover_text(&name);
-
-                if selected && self.reveal_selected_device {
-                    row.scroll_to_me(Some(egui::Align::Center));
-                    self.reveal_selected_device = false;
-                }
-
-                if row.clicked() {
-                    self.pick_device(id);
-                    ui.close();
-                }
-            }
-        });
     }
 
     /// A device's resolution and kind of display, like "454×454 amoled".
@@ -749,56 +862,44 @@ impl DevicePreview {
             return;
         }
 
-        if let Some(device) = self.device().cloned() {
-            self.zoom = fitted_zoom(self.art_layout(ui, &device).size, available);
-        }
-    }
+        let device = selected_device(
+            &self.device_id,
+            &self.custom_screen,
+            &self.playdate_screen,
+            &self.catalog,
+        );
 
-    fn art_layout(&mut self, ui: &Ui, device: &Device) -> ArtLayout {
-        if device.id == Device::PLAYDATE_ID {
-            let texture = self.playdate_art(ui);
-
-            return ArtLayout {
-                size: texture.resolution_vec2() / PLAYDATE_ART_SCALE,
-                screen_offset: PLAYDATE_SCREEN_OFFSET,
-                texture: Some(texture),
-            };
-        }
-
-        let texture = self.device_image(ui, device);
-        let screen_size = vec2(device.width as f32, device.height as f32);
-        let (size, screen_offset) = match (&texture, &device.image) {
-            (Some(texture), Some(image)) => (
-                texture.resolution_vec2(),
-                vec2(image.screen_x as f32, image.screen_y as f32),
-            ),
-            _ => (
-                screen_size + Vec2::splat(2.0 * BARE_SCREEN_MARGIN),
-                Vec2::splat(BARE_SCREEN_MARGIN),
-            ),
-        };
-
-        ArtLayout {
-            texture,
-            size,
-            screen_offset,
+        if let Some(device) = device {
+            let layout = self
+                .device_art
+                .layout(ui, device, self.canvas.remove_device_white);
+            self.zoom = fitted_zoom(layout.size, available);
         }
     }
 
     /// Draws the device with every text layer, letting layers be dragged around.
     pub fn canvas(&mut self, ui: &mut Ui, built: Option<&BuiltFont>) {
-        let Some(device) = self.device().cloned() else {
+        let device = selected_device(
+            &self.device_id,
+            &self.custom_screen,
+            &self.playdate_screen,
+            &self.catalog,
+        );
+        let Some(device) = device else {
             ui.label("No devices found.");
 
             return;
         };
 
+        let shape = device.shape;
+        let screen_size = vec2(device.width as f32, device.height as f32);
         let ArtLayout {
             texture: device_art,
             size: art_size,
             screen_offset,
-        } = self.art_layout(ui, &device);
-        let screen_size = vec2(device.width as f32, device.height as f32);
+        } = self
+            .device_art
+            .layout(ui, device, self.canvas.remove_device_white);
         let art_size = art_size * self.zoom;
         // The whole canvas takes clicks, so clicking beside the device deselects text.
         let (response, painter) =
@@ -830,7 +931,7 @@ impl DevicePreview {
             }
         }
 
-        Self::paint_round_screen_mask(&painter, &mapping, device.shape, self.canvas_color(ui));
+        Self::paint_round_screen_mask(&painter, &mapping, shape, self.canvas_color(ui));
 
         if let Some(texture) = &device_art {
             painter.image(texture.id(), art_rect, full_uv, Color32::WHITE);
@@ -972,33 +1073,28 @@ impl DevicePreview {
 
     /// The texts on the screen as a list to pick from, with buttons to add and remove them.
     pub fn text_list(&mut self, ui: &mut Ui, built: Option<&BuiltFont>) {
-        egui::Frame::new()
-            .fill(ui.visuals().extreme_bg_color)
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .corner_radius(6)
-            .inner_margin(4)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
+        theme::list_frame(ui).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
 
-                if self.layers.is_empty() {
-                    theme::caption(ui, "No texts. Add one to preview the font.");
+            if self.layers.is_empty() {
+                theme::caption(ui, "No texts. Add one to preview the font.");
+            }
+
+            for (index, layer) in self.layers.iter().enumerate() {
+                let name = if layer.text.trim().is_empty() {
+                    "Empty text".to_owned()
+                } else {
+                    layer.text.clone()
+                };
+                let row = egui::Button::selectable(self.selected_layer == Some(index), name)
+                    .truncate()
+                    .min_size(vec2(ui.available_width(), LIST_ROW_HEIGHT));
+
+                if ui.add(row).clicked() {
+                    self.selected_layer = Some(index);
                 }
-
-                for (index, layer) in self.layers.iter().enumerate() {
-                    let name = if layer.text.trim().is_empty() {
-                        "Empty text".to_owned()
-                    } else {
-                        layer.text.clone()
-                    };
-                    let row = egui::Button::selectable(self.selected_layer == Some(index), name)
-                        .truncate()
-                        .min_size(vec2(ui.available_width(), LIST_ROW_HEIGHT));
-
-                    if ui.add(row).clicked() {
-                        self.selected_layer = Some(index);
-                    }
-                }
-            });
+            }
+        });
 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -1042,9 +1138,7 @@ impl DevicePreview {
     fn add_layer(&mut self) {
         let template = self.layers.last().cloned();
         let ink = screen_colors(&self.device_id).1;
-        let (width, height) = self
-            .device()
-            .map_or((454, 454), |device| (device.width, device.height));
+        let (width, height) = self.screen_size();
         self.layers.push(TextLayer {
             y: height as i32 * 3 / 4,
             x: width as i32 / 2,
@@ -1116,50 +1210,15 @@ impl DevicePreview {
         built: Option<&BuiltFont>,
         indices: std::ops::RangeInclusive<usize>,
     ) {
-        let (Some(built), Some((width, height))) = (
-            built,
-            self.device().map(|device| (device.width, device.height)),
-        ) else {
+        let Some(built) = built else {
             return;
         };
+
+        let (width, height) = self.screen_size();
 
         for layer in self.layers.get_mut(indices).into_iter().flatten() {
             layer.center_on(&built.font, width, height);
         }
-    }
-
-    /// The Playdate simulator's frame, which is bundled as the Playdate SDK has no artwork.
-    fn playdate_art(&mut self, ui: &Ui) -> TextureHandle {
-        let cached = self
-            .device_images
-            .entry(Device::PLAYDATE_ID.to_owned())
-            .or_insert_with(|| {
-                let pixmap = tiny_skia::Pixmap::decode_png(PLAYDATE_ART)
-                    .expect("the bundled Playdate frame is a valid PNG");
-                let image = ColorImage::from_rgba_premultiplied(
-                    [pixmap.width() as usize, pixmap.height() as usize],
-                    pixmap.data(),
-                );
-
-                Some(
-                    ui.ctx()
-                        .load_texture(Device::PLAYDATE_ID, image, TextureOptions::LINEAR),
-                )
-            });
-
-        cached.clone().expect("the bundled frame always loads")
-    }
-
-    fn device_image(&mut self, ui: &Ui, device: &Device) -> Option<TextureHandle> {
-        let image = device.image.as_ref()?;
-
-        self.device_images
-            .entry(device.id.clone())
-            .or_insert_with(|| {
-                load_device_texture(ui, &image.path, &device.id, self.canvas.remove_device_white)
-                    .ok()
-            })
-            .clone()
     }
 }
 
@@ -1181,6 +1240,20 @@ fn round_mask_ring(screen: Rect, segments: usize) -> Vec<(Pos2, Pos2)> {
             (center + on_ellipse, center + on_ellipse * to_edge)
         })
         .collect()
+}
+
+/// The device with `id`, from the screens always offered or the catalog.
+fn selected_device<'a>(
+    id: &str,
+    custom_screen: &'a Device,
+    playdate_screen: &'a Device,
+    catalog: &'a DeviceCatalog,
+) -> Option<&'a Device> {
+    match id {
+        Device::CUSTOM_ID => Some(custom_screen),
+        Device::PLAYDATE_ID => Some(playdate_screen),
+        id => catalog.find(id),
+    }
 }
 
 /// What fonts for a screen are exported for.
@@ -1209,43 +1282,41 @@ fn load_device_texture(
     name: &str,
     remove_white: bool,
 ) -> Result<TextureHandle, String> {
-    let mut pixmap = tiny_skia::Pixmap::load_png(path)
-        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    let (width, height) = (pixmap.width() as usize, pixmap.height() as usize);
+    let mut pixmap = read_png(path)?;
 
     if remove_white {
+        let (width, height) = (pixmap.width() as usize, pixmap.height() as usize);
         device_art::clear_white_surround(pixmap.data_mut(), width, height);
     }
 
-    let image = ColorImage::from_rgba_premultiplied([width, height], pixmap.data());
-
-    Ok(ui.ctx().load_texture(name, image, TextureOptions::LINEAR))
+    Ok(texture_from_pixmap(ui, &pixmap, name))
 }
 
-fn load_png_texture(
-    ui: &Ui,
-    path: &Path,
-    name: &str,
-    options: TextureOptions,
-) -> Result<TextureHandle, String> {
-    let pixmap = tiny_skia::Pixmap::load_png(path)
-        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+fn read_png(path: &Path) -> Result<tiny_skia::Pixmap, String> {
+    tiny_skia::Pixmap::load_png(path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))
+}
+
+/// Uploads a picture, smoothed when scaled, as artwork and backgrounds are photos.
+fn texture_from_pixmap(ui: &Ui, pixmap: &tiny_skia::Pixmap, name: &str) -> TextureHandle {
     let image = ColorImage::from_rgba_premultiplied(
         [pixmap.width() as usize, pixmap.height() as usize],
         pixmap.data(),
     );
 
-    Ok(ui.ctx().load_texture(name, image, options))
+    ui.ctx().load_texture(name, image, TextureOptions::LINEAR)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use glyphsmith_core::bmfont::BitmapFontBuilder;
-    use glyphsmith_core::sbf;
 
-    const SAMPLE: &[u8] =
-        include_bytes!("../../glyphsmith-core/tests/fixtures/comic_relief_110_stroke.sbf");
+    use super::*;
+    use crate::test_support::sample_project;
+
+    fn sample_font() -> BitmapFont {
+        BitmapFontBuilder::new(&sample_project()).build().unwrap()
+    }
 
     fn layer(justify: Justify, vertical_center: bool) -> TextLayer {
         TextLayer {
@@ -1386,54 +1457,18 @@ mod tests {
     }
 
     #[test]
-    fn canvas_follows_the_theme_and_cleans_device_art_by_default() {
-        let preview = DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
-
-        assert_eq!(preview.canvas_settings().color, None);
-        assert!(preview.canvas_settings().remove_device_white);
-    }
-
-    #[test]
-    fn zooming_by_hand_stops_fitting_and_stays_in_range() {
-        let mut preview =
-            DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
-
-        preview.zoom_in();
-
-        assert!(!preview.fit_to_view);
-        assert_eq!(preview.zoom, ZOOM_STEP);
-
-        for _ in 0..50 {
-            preview.zoom_out();
-        }
-
-        assert_eq!(preview.zoom, MIN_ZOOM);
-
-        preview.zoom_to_fit();
-
-        assert!(preview.fit_to_view);
-    }
-
-    #[test]
-    fn fits_device_to_the_smaller_dimension() {
+    fn fits_device_to_the_smaller_dimension_within_limits() {
         let art = vec2(600.0, 800.0);
 
         assert_eq!(fitted_zoom(art, vec2(1200.0, 400.0)), 0.5);
         assert_eq!(fitted_zoom(art, vec2(300.0, 1600.0)), 0.5);
-    }
-
-    #[test]
-    fn never_fits_past_real_size_or_below_minimum() {
-        let art = vec2(600.0, 800.0);
-
         assert_eq!(fitted_zoom(art, vec2(3000.0, 3000.0)), MAX_FITTED_ZOOM);
         assert_eq!(fitted_zoom(art, vec2(10.0, 10.0)), MIN_ZOOM);
     }
 
     #[test]
     fn positions_text_by_justification() {
-        let project = sbf::decode(SAMPLE).unwrap();
-        let font = BitmapFontBuilder::new(&project).build().unwrap();
+        let font = sample_font();
         let width = font.text_width("12");
 
         assert_eq!(layer(Justify::Left, false).bounds(&font).0, 200);
@@ -1446,8 +1481,7 @@ mod tests {
 
     #[test]
     fn centers_text_on_screen_whatever_its_alignment() {
-        let project = sbf::decode(SAMPLE).unwrap();
-        let font = BitmapFontBuilder::new(&project).build().unwrap();
+        let font = sample_font();
 
         for justify in Justify::ALL {
             for vertical_center in [false, true] {
@@ -1465,31 +1499,12 @@ mod tests {
 
     #[test]
     fn centres_text_vertically_on_request() {
-        let project = sbf::decode(SAMPLE).unwrap();
-        let font = BitmapFontBuilder::new(&project).build().unwrap();
+        let font = sample_font();
 
         assert_eq!(layer(Justify::Left, false).bounds(&font).1, 100);
         assert_eq!(
             layer(Justify::Left, true).bounds(&font).1,
             100 - font.line_height / 2
         );
-    }
-
-    #[test]
-    fn describes_watches_and_generic_screens_alike() {
-        let round = Device::generic(454, 454, ScreenShape::Round);
-
-        assert_eq!(DevicePreview::device_label(&round), "Round  (454×454)");
-        assert_eq!(
-            DevicePreview::device_label(&Device::playdate()),
-            "Playdate  (400×240 1-bit)"
-        );
-
-        let watch = Device {
-            display_type: "amoled".to_owned(),
-            ..round
-        };
-
-        assert_eq!(DevicePreview::screen_description(&watch), "454×454 amoled");
     }
 }

@@ -3,6 +3,7 @@
 //! The tool is linked, or its folder added to the PATH, rather than copied, so it stays the same
 //! version as the app when the app is updated.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -39,33 +40,41 @@ impl Installed {
 
         false
     }
+}
 
-    pub fn message(&self) -> String {
+impl fmt::Display for Installed {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Self::AlreadyOnPath(path) => {
-                format!("gsmith is already installed at {}", path.display())
+                write!(
+                    formatter,
+                    "gsmith is already installed at {}",
+                    path.display()
+                )
             }
             #[cfg(unix)]
             Self::Placed {
                 path,
                 on_path: true,
-            } => format!("Installed gsmith at {}", path.display()),
+            } => write!(formatter, "Installed gsmith at {}", path.display()),
             #[cfg(unix)]
             Self::Placed {
                 path,
                 on_path: false,
-            } => format!(
+            } => write!(
+                formatter,
                 "Installed gsmith at {}, add {} to your PATH to use it",
                 path.display(),
                 path.parent().unwrap_or(path).display()
             ),
             #[cfg(windows)]
-            Self::AddedToPath(directory) => format!(
+            Self::AddedToPath(directory) => write!(
+                formatter,
                 "Added {} to your PATH, open a new terminal to use gsmith",
                 directory.display()
             ),
             #[cfg(target_os = "macos")]
-            Self::Cancelled => "The command line tool wasn't installed".to_owned(),
+            Self::Cancelled => formatter.write_str("The command line tool wasn't installed"),
         }
     }
 }

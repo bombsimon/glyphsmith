@@ -8,11 +8,12 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use quick_xml::events::attributes::Attribute;
+use quick_xml::events::attributes::{AttrError, Attribute};
 use quick_xml::events::{BytesEnd, BytesStart, Event};
 use quick_xml::{Reader, Writer, XmlVersion};
 
 use crate::bmfont::BitmapFont;
+use crate::character;
 
 pub const FILE_NAME: &str = "fonts.xml";
 
@@ -38,7 +39,7 @@ impl FontDeclaration {
         Self {
             id: resource_id(stem),
             filename: filename.to_owned(),
-            filter: filter_characters(characters),
+            filter: character::distinct(characters).collect(),
         }
     }
 
@@ -61,24 +62,16 @@ pub enum Change {
     Added,
 }
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, thiserror::Error)]
 pub enum FontsXmlError {
     #[error("fonts.xml has no <fonts> element to declare the font in")]
     MissingFontsElement,
     #[error("fonts.xml is not valid XML: {0}")]
-    Malformed(String),
-}
-
-impl From<quick_xml::Error> for FontsXmlError {
-    fn from(error: quick_xml::Error) -> Self {
-        Self::Malformed(error.to_string())
-    }
-}
-
-impl From<quick_xml::events::attributes::AttrError> for FontsXmlError {
-    fn from(error: quick_xml::events::attributes::AttrError) -> Self {
-        Self::Malformed(error.to_string())
-    }
+    Malformed(#[from] quick_xml::Error),
+    #[error("fonts.xml has a malformed attribute: {0}")]
+    MalformedAttribute(#[from] AttrError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
 }
 
 /// Turns a file name such as `comic_relief-time` into a resource id like `ComicReliefTime`.
@@ -92,19 +85,6 @@ pub fn resource_id(stem: &str) -> String {
             first.into_iter().chain(characters).collect::<String>()
         })
         .collect()
-}
-
-/// The distinct characters of a project's text, in order, without line breaks.
-pub fn filter_characters(text: &str) -> String {
-    let mut characters = String::new();
-
-    for character in text.chars().filter(|character| !character.is_control()) {
-        if !characters.contains(character) {
-            characters.push(character);
-        }
-    }
-
-    characters
 }
 
 /// Updates the matching `<font>` of the `<fonts>` element, or adds one before `</fonts>`.
@@ -135,15 +115,17 @@ pub fn update(xml: &str, font: &FontDeclaration) -> Result<(String, Change), Fon
 }
 
 /// Updates `fonts.xml` in `folder` when there is one, returning what changed.
-pub fn update_in_folder(folder: &Path, font: &FontDeclaration) -> io::Result<Option<Change>> {
+pub fn update_in_folder(
+    folder: &Path,
+    font: &FontDeclaration,
+) -> Result<Option<Change>, FontsXmlError> {
     let path = folder.join(FILE_NAME);
 
     if !path.is_file() {
         return Ok(None);
     }
 
-    let (xml, change) = update(&fs::read_to_string(&path)?, font)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let (xml, change) = update(&fs::read_to_string(&path)?, font)?;
     fs::write(&path, xml)?;
 
     Ok(Some(change))
@@ -352,10 +334,7 @@ fn insert_before_closing_tag(output: &mut Vec<u8>, indent: &str, font: &FontDecl
     let mut element_writer = Writer::new(Vec::new());
     write(&mut element_writer, Event::Empty(element));
     let element = String::from_utf8(element_writer.into_inner()).expect("written from strings");
-    let line_start = output
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |newline| newline + 1);
+    let line_start = line_start(output);
     let closing_line_is_blank = output[line_start..]
         .iter()
         .all(|byte| byte.is_ascii_whitespace());
@@ -371,17 +350,21 @@ fn insert_before_closing_tag(output: &mut Vec<u8>, indent: &str, font: &FontDecl
 
 /// The whitespace a tag about to be written on the current line is indented by.
 fn current_line_indent(output: &[u8]) -> String {
-    let line_start = output
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |newline| newline + 1);
-    let line = String::from_utf8_lossy(&output[line_start..]);
+    let line = String::from_utf8_lossy(&output[line_start(output)..]);
 
     if line.trim().is_empty() {
         line.into_owned()
     } else {
         DEFAULT_INDENT.to_owned()
     }
+}
+
+/// Where the last line of the output so far begins.
+fn line_start(output: &[u8]) -> usize {
+    output
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |newline| newline + 1)
 }
 
 fn is_inside_fonts(open_elements: &[String]) -> bool {
@@ -526,17 +509,17 @@ mod tests {
     fn reports_files_it_cannot_update() {
         let font = declaration("Steps", "steps.fnt", "0");
 
-        assert_eq!(
+        assert!(matches!(
             update("<resources></resources>", &font),
             Err(FontsXmlError::MissingFontsElement)
-        );
+        ));
         assert!(matches!(
             update("<fonts><font id=\"A\" </fonts>", &font),
-            Err(FontsXmlError::Malformed(_))
+            Err(FontsXmlError::Malformed(_) | FontsXmlError::MalformedAttribute(_))
         ));
         assert!(matches!(
             update("<fonts><font id=\"A\"></fonts>", &font),
-            Err(FontsXmlError::Malformed(_))
+            Err(FontsXmlError::Malformed(_) | FontsXmlError::MalformedAttribute(_))
         ));
     }
 

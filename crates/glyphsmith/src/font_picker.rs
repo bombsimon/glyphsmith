@@ -3,10 +3,10 @@
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 
-use egui::{Popup, PopupCloseBehavior, ScrollArea, Ui};
+use eframe::egui::{self, Popup, PopupCloseBehavior, ScrollArea, Ui};
 use glyphsmith_core::installed_fonts::{InstalledFace, installed_faces};
 
-use crate::text_input::matches_search;
+use crate::text_input::SearchKey;
 
 const ROW_HEIGHT: f32 = 22.0;
 const POPUP_WIDTH: f32 = 360.0;
@@ -14,8 +14,26 @@ const LIST_HEIGHT: f32 = 360.0;
 
 enum FontList {
     NotLoaded,
-    Loading(Receiver<Vec<InstalledFace>>),
-    Loaded(Vec<InstalledFace>),
+    Loading(Receiver<Vec<SearchableFace>>),
+    Loaded(Vec<SearchableFace>),
+}
+
+/// An installed face with its names folded once for searching.
+struct SearchableFace {
+    face: InstalledFace,
+    key: SearchKey,
+}
+
+impl SearchableFace {
+    fn new(face: InstalledFace) -> Self {
+        let key = SearchKey::new(&format!(
+            "{} {}",
+            face.display_name(),
+            face.post_script_name
+        ));
+
+        Self { face, key }
+    }
 }
 
 pub struct InstalledFontPicker {
@@ -54,7 +72,11 @@ impl InstalledFontPicker {
                 let context = ui.ctx().clone();
                 // Scanning every font folder takes long enough to freeze the window.
                 thread::spawn(move || {
-                    let _ = sender.send(installed_faces());
+                    let faces = installed_faces()
+                        .into_iter()
+                        .map(SearchableFace::new)
+                        .collect();
+                    let _ = sender.send(faces);
                     context.request_repaint();
                 });
                 self.fonts = FontList::Loading(receiver);
@@ -89,9 +111,11 @@ impl InstalledFontPicker {
             search.request_focus();
         }
 
+        let search_key = SearchKey::new(&self.search);
         let matches: Vec<&InstalledFace> = faces
             .iter()
-            .filter(|face| Self::matches(face, &self.search))
+            .filter(|searchable| searchable.key.matches(&search_key))
+            .map(|searchable| &searchable.face)
             .collect();
         let enter_pressed =
             search.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
@@ -122,44 +146,5 @@ impl InstalledFontPicker {
         }
 
         picked
-    }
-
-    /// Every word of the search has to appear in the font's name.
-    fn matches(face: &InstalledFace, search: &str) -> bool {
-        matches_search(
-            &format!("{} {}", face.display_name(), face.post_script_name),
-            search,
-        )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use super::*;
-
-    #[test]
-    fn matches_every_search_word_in_any_order() {
-        // A system without fonts has nothing to check.
-        let Some(face) = installed_faces().into_iter().next() else {
-            return;
-        };
-
-        let family_word = face
-            .family
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .to_uppercase();
-        let style_word = face.style.split_whitespace().next().unwrap().to_owned();
-
-        assert!(InstalledFontPicker::matches(&face, ""));
-        assert!(InstalledFontPicker::matches(
-            &face,
-            &format!("{style_word} {family_word}")
-        ));
-        assert!(!InstalledFontPicker::matches(&face, "no-such-font-name"));
-        assert_ne!(face.path, PathBuf::new());
     }
 }

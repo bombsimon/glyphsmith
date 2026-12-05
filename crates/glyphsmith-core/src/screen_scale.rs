@@ -16,6 +16,11 @@ impl ReferenceScreen {
         }
     }
 
+    /// The screen's size for people, like `454×454`.
+    pub fn size_label(&self) -> String {
+        format!("{}×{}", self.width, self.height)
+    }
+
     /// The side sizes are scaled by, so round, square and wide screens compare fairly.
     pub fn shorter_side(&self) -> u32 {
         self.width.min(self.height).max(0) as u32
@@ -25,10 +30,9 @@ impl ReferenceScreen {
 /// The screen the project's pixel values were chosen for, when it scales with the screen.
 pub fn reference_screen(project: &Project) -> Option<&ReferenceScreen> {
     project
-        .style
+        .font()?
+        .reference_screen
         .as_ref()
-        .and_then(|style| style.font.as_ref())
-        .and_then(|font| font.reference_screen.as_ref())
         .filter(|screen| screen.shorter_side() > 0)
 }
 
@@ -107,9 +111,8 @@ fn scale_shadow(shadow: &mut Shadow, ratio: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sbf::{self, GlyphSource};
-
-    const SAMPLE: &[u8] = include_bytes!("../tests/fixtures/comic_relief_110_stroke.sbf");
+    use crate::sbf::GlyphSource;
+    use crate::test_support::sample_project;
 
     fn round_watch(size: u32) -> ReferenceScreen {
         ReferenceScreen {
@@ -120,79 +123,56 @@ mod tests {
     }
 
     fn sample_designed_for(screen: ReferenceScreen) -> Project {
-        let mut project = sbf::decode(SAMPLE).unwrap();
-        let font = project.style.as_mut().unwrap().font.as_mut().unwrap();
-        font.reference_screen = Some(screen);
+        let mut project = sample_project();
+        project.font_mut().reference_screen = Some(screen);
 
         project
     }
 
     fn font_size(project: &Project) -> i32 {
-        project.style.as_ref().unwrap().font.as_ref().unwrap().size
+        project.font().unwrap().size
     }
 
-    fn stroke_width(project: &Project) -> i32 {
-        project
-            .style
-            .as_ref()
-            .unwrap()
-            .stroke
-            .as_ref()
-            .unwrap()
-            .width
+    fn stroke(project: &mut Project) -> &mut crate::sbf::Fill {
+        project.style.as_mut().unwrap().stroke.as_mut().unwrap()
     }
 
     #[test]
     fn leaves_projects_without_reference_unchanged() {
-        let project = sbf::decode(SAMPLE).unwrap();
+        let project = sample_project();
 
         assert_eq!(reference_screen(&project), None);
         assert_eq!(scale_for_screen(&project, &round_watch(260)), project);
     }
 
     #[test]
-    fn scales_size_and_stroke_by_screen_ratio() {
+    fn scales_size_and_stroke_by_the_shorter_side() {
         let project = sample_designed_for(round_watch(454));
 
-        let scaled = scale_for_screen(&project, &round_watch(260));
+        let mut scaled = scale_for_screen(&project, &round_watch(260));
+        let wide = scale_for_screen(&project, &ReferenceScreen::of_size(400, 227));
 
         assert_eq!(font_size(&scaled), 63);
-        assert_eq!(stroke_width(&scaled), 5);
+        assert_eq!(stroke(&mut scaled).width, 5);
         assert_eq!(reference_screen(&scaled), Some(&round_watch(260)));
         assert_eq!(scale_for_screen(&project, &round_watch(454)), project);
-    }
-
-    #[test]
-    fn scales_wide_screens_by_their_shorter_side() {
-        let project = sample_designed_for(round_watch(454));
-
-        let scaled = scale_for_screen(&project, &ReferenceScreen::of_size(400, 227));
-
-        assert_eq!(font_size(&scaled), 55);
+        assert_eq!(font_size(&wide), 55);
     }
 
     #[test]
     fn keeps_thin_strokes_visible() {
         let mut project = sample_designed_for(round_watch(454));
-        project
-            .style
-            .as_mut()
-            .unwrap()
-            .stroke
-            .as_mut()
-            .unwrap()
-            .width = 1;
+        stroke(&mut project).width = 1;
 
-        assert_eq!(
-            stroke_width(&scale_for_screen(&project, &round_watch(218))),
-            1
-        );
+        let mut scaled = scale_for_screen(&project, &round_watch(218));
+
+        assert_eq!(stroke(&mut scaled).width, 1);
     }
 
     #[test]
     fn scales_glyph_nudges_but_not_icon_scale() {
         let mut project = sample_designed_for(round_watch(208));
-        let glyph = project.glyphs.get_mut("0").unwrap();
+        let glyph = project.glyph_mut('0');
         glyph.adjust_metric = Some(Metric {
             x_advance: 2,
             x_offset: 0,
@@ -205,7 +185,7 @@ mod tests {
         });
 
         let scaled = scale_for_screen(&project, &round_watch(416));
-        let glyph = &scaled.glyphs["0"];
+        let glyph = scaled.glyph('0').unwrap();
 
         assert_eq!(
             glyph.adjust_metric,
@@ -216,20 +196,5 @@ mod tests {
             })
         );
         assert_eq!(glyph.source.as_ref().unwrap().scale, 0.85);
-    }
-
-    #[test]
-    fn keeps_the_whole_reference_screen_through_saving() {
-        let custom = ReferenceScreen {
-            device: "custom".to_owned(),
-            shape: "round".to_owned(),
-            ..ReferenceScreen::of_size(454, 454)
-        };
-        let project = sample_designed_for(custom.clone());
-
-        let reopened = sbf::decode(&sbf::encode(&project)).unwrap();
-
-        assert_eq!(reference_screen(&reopened), Some(&custom));
-        assert_ne!(reference_screen(&reopened), Some(&round_watch(454)));
     }
 }

@@ -1,11 +1,12 @@
 //! The open project and reading and writing it to disk.
 
-use std::fs;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use glyphsmith_core::project::new_project;
-use glyphsmith_core::sbf::{self, Project, readable};
+use glyphsmith_core::project_file::{ProjectFormat, project_stem};
+use glyphsmith_core::sbf::Project;
 
 const NEW_PROJECT_SIZE: i32 = 48;
 const NEW_PROJECT_TEXT: &str = "0123456789:";
@@ -31,11 +32,8 @@ impl Document {
 
     /// Opens a `.sbf` file or its readable `.toml` form.
     pub fn open(path: &Path) -> Result<Self> {
-        let mut project = if Self::is_readable(path) {
-            readable::read(path)?
-        } else {
-            sbf::decode(&fs::read(path)?)?
-        };
+        let mut project = Self::format(path).read(path)?;
+        // snowb files may lack entries for some characters, which the editor expects.
         project.fill_glyph_entries();
 
         Ok(Self {
@@ -47,12 +45,7 @@ impl Document {
 
     /// Saves as readable TOML when the path ends in `.toml`, otherwise as `.sbf`.
     pub fn save_as(&mut self, path: &Path) -> Result<()> {
-        if Self::is_readable(path) {
-            readable::write(&self.project, path)?;
-        } else {
-            fs::write(path, sbf::encode(&self.project))?;
-        }
-
+        Self::format(path).write(&self.project, path)?;
         self.path = Some(path.to_path_buf());
         self.has_unsaved_changes = false;
 
@@ -62,88 +55,55 @@ impl Document {
     pub fn title(&self) -> String {
         let name = self
             .path
-            .as_ref()
-            .and_then(|path| path.file_name())
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Untitled".to_owned());
+            .as_deref()
+            .and_then(Path::file_name)
+            .map_or(Cow::Borrowed("Untitled"), |name| name.to_string_lossy());
 
         if self.has_unsaved_changes {
             format!("{name} •")
         } else {
-            name
+            name.into_owned()
         }
     }
 
     /// A file name for exports, from the project's file without its extensions.
     pub fn export_stem(&self) -> String {
-        let file_name = self
-            .path
-            .as_ref()
-            .and_then(|path| path.file_name())
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "font".to_owned());
-
-        [".toml", ".sbf"].iter().fold(file_name, |name, extension| {
-            name.strip_suffix(extension)
-                .map(str::to_owned)
-                .unwrap_or(name)
-        })
+        self.path
+            .as_deref()
+            .and_then(project_stem)
+            .unwrap_or_else(|| "font".to_owned())
     }
 
-    fn is_readable(path: &Path) -> bool {
-        path.extension()
-            .is_some_and(|extension| extension == "toml")
+    fn format(path: &Path) -> ProjectFormat {
+        ProjectFormat::from_path(path).unwrap_or(ProjectFormat::Binary)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
-
-    const SAMPLE: &[u8] =
-        include_bytes!("../../glyphsmith-core/tests/fixtures/comic_relief_110_stroke.sbf");
-
-    fn sample_document(folder: &Path) -> Document {
-        let path = folder.join("comic.sbf");
-        fs::write(&path, SAMPLE).unwrap();
-
-        Document::open(&path).unwrap()
-    }
+    use crate::test_support::SAMPLE;
 
     #[test]
-    fn saves_and_reopens_both_formats() {
+    fn saves_and_reopens_both_formats_clean() {
         let folder = tempfile::tempdir().unwrap();
-        let mut document = sample_document(folder.path());
+        let path = folder.path().join("comic.sbf");
+        fs::write(&path, SAMPLE).unwrap();
+        let mut document = Document::open(&path).unwrap();
         document.project.text.push('%');
         document.project.fill_glyph_entries();
+        document.has_unsaved_changes = true;
 
         for file_name in ["copy.sbf", "copy.sbf.toml"] {
             let path = folder.path().join(file_name);
             document.save_as(&path).unwrap();
 
             assert_eq!(Document::open(&path).unwrap().project, document.project);
+            assert!(!document.has_unsaved_changes);
+            assert_eq!(document.title(), file_name);
+            assert_eq!(document.export_stem(), "copy");
         }
-    }
-
-    #[test]
-    fn marks_saved_documents_clean() {
-        let folder = tempfile::tempdir().unwrap();
-        let mut document = sample_document(folder.path());
-        document.has_unsaved_changes = true;
-
-        document.save_as(&folder.path().join("copy.sbf")).unwrap();
-
-        assert!(!document.has_unsaved_changes);
-        assert_eq!(document.title(), "copy.sbf");
-    }
-
-    #[test]
-    fn names_exports_after_the_project() {
-        let mut document = Document::new();
-        assert_eq!(document.export_stem(), "font");
-
-        document.path = Some(PathBuf::from("fonts/heart_rate.sbf.toml"));
-
-        assert_eq!(document.export_stem(), "heart_rate");
     }
 }

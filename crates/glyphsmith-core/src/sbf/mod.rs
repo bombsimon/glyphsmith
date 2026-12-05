@@ -34,9 +34,6 @@ impl SbfVersion {
         }
     }
 
-    /// The version files are written as.
-    pub const CURRENT: Self = Self::new(1, 3, 0);
-
     /// Every version snowb has released, which are the ones it can read.
     pub const SUPPORTED: [Self; 10] = [
         Self::new(1, 0, 0),
@@ -50,6 +47,9 @@ impl SbfVersion {
         Self::new(1, 2, 2),
         Self::new(1, 3, 0),
     ];
+
+    /// The version files are written as, the latest snowb release.
+    pub const CURRENT: Self = Self::SUPPORTED[Self::SUPPORTED.len() - 1];
 }
 
 impl fmt::Display for SbfVersion {
@@ -87,13 +87,14 @@ impl Project {
     /// snowb loads the glyph list as stored without deriving it from the text, so a file
     /// missing entries would show missing glyphs there.
     pub fn fill_glyph_entries(&mut self) {
-        let letters: Vec<String> = std::iter::once(ALWAYS_PRESENT_GLYPH)
-            .chain(self.text.chars())
-            .map(String::from)
-            .collect();
+        let mut buffer = [0; 4];
 
-        for letter in letters {
-            self.glyphs.entry(letter).or_default();
+        for letter in std::iter::once(ALWAYS_PRESENT_GLYPH).chain(self.text.chars()) {
+            let key: &str = letter.encode_utf8(&mut buffer);
+
+            if !self.glyphs.contains_key(key) {
+                self.glyphs.insert(key.to_owned(), GlyphFont::default());
+            }
         }
 
         for (letter, glyph) in &mut self.glyphs {
@@ -102,24 +103,57 @@ impl Project {
         }
     }
 
-    fn font_files(&mut self) -> &mut Vec<FontResource> {
-        &mut self
-            .style
+    pub fn font(&self) -> Option<&Font> {
+        self.style.as_ref()?.font.as_ref()
+    }
+
+    /// The font settings, created empty when the project has none yet.
+    pub fn font_mut(&mut self) -> &mut Font {
+        self.style
             .get_or_insert_default()
             .font
             .get_or_insert_default()
-            .fonts
+    }
+
+    /// The distinct characters the font is made of, in order.
+    pub fn characters(&self) -> impl Iterator<Item = char> + '_ {
+        crate::character::distinct(&self.text)
+    }
+
+    pub fn glyph(&self, letter: char) -> Option<&GlyphFont> {
+        self.glyphs.get(letter.encode_utf8(&mut [0; 4]) as &str)
+    }
+
+    /// The glyph entry for a character, added as snowb writes them when it is missing.
+    pub fn glyph_mut(&mut self, letter: char) -> &mut GlyphFont {
+        let mut buffer = [0; 4];
+        let key: &str = letter.encode_utf8(&mut buffer);
+
+        if !self.glyphs.contains_key(key) {
+            self.glyphs.insert(
+                key.to_owned(),
+                GlyphFont {
+                    letter: key.to_owned(),
+                    adjust_metric: Some(Metric::default()),
+                    ..Default::default()
+                },
+            );
+        }
+
+        self.glyphs.get_mut(key).expect("the glyph was just added")
+    }
+
+    fn font_count(&self) -> usize {
+        self.font().map_or(0, |font| font.fonts.len())
     }
 
     /// Removes a font file. Glyphs drawn from it go back to the project's own fonts.
     pub fn remove_font(&mut self, index: usize) {
-        let fonts = self.font_files();
-
-        if index >= fonts.len() {
+        if index >= self.font_count() {
             return;
         }
 
-        fonts.remove(index);
+        self.font_mut().fonts.remove(index);
         self.remap_glyph_sources(|font_index| match font_index.cmp(&index) {
             std::cmp::Ordering::Less => Some(font_index),
             std::cmp::Ordering::Equal => None,
@@ -129,14 +163,11 @@ impl Project {
 
     /// Makes a font file the main font, keeping the others in order as fallbacks.
     pub fn move_font_to_front(&mut self, index: usize) {
-        let fonts = self.font_files();
-
-        if index >= fonts.len() {
+        if index >= self.font_count() {
             return;
         }
 
-        let font = fonts.remove(index);
-        fonts.insert(0, font);
+        self.font_mut().fonts[..=index].rotate_right(1);
         self.remap_glyph_sources(|font_index| match font_index.cmp(&index) {
             std::cmp::Ordering::Less => Some(font_index + 1),
             std::cmp::Ordering::Equal => Some(0),
@@ -168,13 +199,11 @@ pub fn read_version(bytes: &[u8]) -> Result<SbfVersion, SbfError> {
         return Err(SbfError::MissingSignature);
     }
 
-    let version_bytes = &bytes[SIGNATURE.len()..HEADER_LENGTH];
+    let [major, minor, patch] = bytes[SIGNATURE.len()..HEADER_LENGTH] else {
+        unreachable!("the header was checked to be long enough");
+    };
 
-    Ok(SbfVersion::new(
-        version_bytes[0],
-        version_bytes[1],
-        version_bytes[2],
-    ))
+    Ok(SbfVersion::new(major, minor, patch))
 }
 
 /// Decodes a file of any released version into the current schema.
@@ -186,7 +215,7 @@ pub fn decode(bytes: &[u8]) -> Result<Project, SbfError> {
     }
 
     let payload = legacy::upgrade_wire_format(&bytes[HEADER_LENGTH..], version)?;
-    let mut project = Project::decode(payload.as_slice())?;
+    let mut project = Project::decode(payload.as_ref())?;
     legacy::apply_migrations(&mut project, version);
 
     Ok(project)
@@ -208,12 +237,11 @@ pub fn encode(project: &Project) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const SAMPLE: &[u8] = include_bytes!("../../tests/fixtures/comic_relief_110_stroke.sbf");
+    use crate::test_support::{SAMPLE, sample_project};
 
     #[test]
     fn decodes_sample_project() {
-        let project = decode(SAMPLE).unwrap();
+        let project = sample_project();
         let style = project.style.as_ref().unwrap();
         let font = style.font.as_ref().unwrap();
         let stroke = style.stroke.as_ref().unwrap();
@@ -234,16 +262,15 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_sample_project() {
-        let project = decode(SAMPLE).unwrap();
+    fn round_trips_sample_project_with_a_glyph_source() {
+        let mut project = sample_project();
+        let mut filled = project.clone();
+        filled.fill_glyph_entries();
 
-        assert_eq!(decode(&encode(&project)).unwrap(), project);
-    }
+        // The sample was written by snowb, so filling it in must change nothing.
+        assert_eq!(filled, project);
 
-    #[test]
-    fn round_trips_glyph_source_extension() {
-        let mut project = decode(SAMPLE).unwrap();
-        project.glyphs.get_mut("0").unwrap().source = Some(GlyphSource {
+        project.glyph_mut('0').source = Some(GlyphSource {
             font_index: 1,
             letter: "\u{f54b}".to_owned(),
             scale: 0.8,
@@ -278,62 +305,52 @@ mod tests {
         assert!(project.glyphs["b"].source.is_some());
     }
 
-    #[test]
-    fn sample_glyph_entries_are_already_complete() {
-        let project = decode(SAMPLE).unwrap();
-        let mut filled = project.clone();
-
-        filled.fill_glyph_entries();
-
-        assert_eq!(filled, project);
-    }
-
     fn project_with_fonts(font_count: u8, source_font: i32) -> Project {
         let mut project = Project {
             text: "#".to_owned(),
             ..Default::default()
         };
-        *project.font_files() = (0..font_count)
-            .map(|marker| FontResource { font: vec![marker] })
+        project.font_mut().fonts = (0..font_count)
+            .map(|marker| FontResource {
+                font: vec![marker].into(),
+            })
             .collect();
-        project.glyphs.insert(
-            "#".to_owned(),
-            GlyphFont {
-                source: Some(GlyphSource {
-                    font_index: source_font,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-        );
+        project.glyph_mut('#').source = Some(GlyphSource {
+            font_index: source_font,
+            ..Default::default()
+        });
 
         project
     }
 
     fn source_font(project: &Project) -> Option<i32> {
-        project.glyphs["#"]
-            .source
-            .as_ref()
+        project
+            .glyph('#')
+            .and_then(|glyph| glyph.source.as_ref())
             .map(|source| source.font_index)
+    }
+
+    fn font_markers(project: &Project) -> Vec<u8> {
+        project
+            .font()
+            .unwrap()
+            .fonts
+            .iter()
+            .map(|resource| resource.font[0])
+            .collect()
     }
 
     #[test]
     fn removing_a_font_keeps_sources_on_their_font() {
-        let mut project = project_with_fonts(3, 2);
+        let mut kept_source = project_with_fonts(3, 2);
+        let mut dropped_source = project_with_fonts(3, 2);
 
-        project.remove_font(1);
+        kept_source.remove_font(1);
+        dropped_source.remove_font(2);
 
-        assert_eq!(project.font_files()[1].font, [2]);
-        assert_eq!(source_font(&project), Some(1));
-    }
-
-    #[test]
-    fn removing_a_source_font_drops_the_source() {
-        let mut project = project_with_fonts(3, 2);
-
-        project.remove_font(2);
-
-        assert_eq!(source_font(&project), None);
+        assert_eq!(font_markers(&kept_source), [0, 2]);
+        assert_eq!(source_font(&kept_source), Some(1));
+        assert_eq!(source_font(&dropped_source), None);
     }
 
     #[test]
@@ -344,26 +361,22 @@ mod tests {
         moved_source.move_font_to_front(2);
         shifted_source.move_font_to_front(2);
 
-        assert_eq!(moved_source.font_files()[0].font, [2]);
+        assert_eq!(font_markers(&moved_source), [2, 0, 1]);
         assert_eq!(source_font(&moved_source), Some(0));
         assert_eq!(source_font(&shifted_source), Some(1));
     }
 
     #[test]
-    fn rejects_files_without_signature() {
+    fn rejects_files_without_signature_or_of_unreleased_versions() {
+        let mut unreleased = SIGNATURE.to_vec();
+        unreleased.extend_from_slice(&[1, 9, 0]);
+
         assert!(matches!(
             decode(b"NotASnowBambooFile"),
             Err(SbfError::MissingSignature)
         ));
-    }
-
-    #[test]
-    fn rejects_unreleased_versions() {
-        let mut bytes = SIGNATURE.to_vec();
-        bytes.extend_from_slice(&[1, 9, 0]);
-
         assert!(matches!(
-            decode(&bytes),
+            decode(&unreleased),
             Err(SbfError::UnsupportedVersion(version)) if version == SbfVersion::new(1, 9, 0)
         ));
     }

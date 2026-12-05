@@ -12,6 +12,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     prost_build::Config::new()
         // Sorted maps keep encoded files and the readable form stable between saves.
         .btree_map(["."])
+        // Font files can be megabytes and projects are cloned on every rebuild, so they're shared.
+        .bytes([".FontResource.font"])
         .type_attribute(
             ".",
             "#[derive(serde::Serialize, serde::Deserialize)] #[serde(default)]",

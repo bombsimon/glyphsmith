@@ -3,6 +3,8 @@
 //! Most versions only added fields, which the current schema reads as defaults. The three
 //! changes that altered how a field is encoded are rewritten on the wire first.
 
+use std::borrow::Cow;
+
 use super::wire::{WireError, WireMessage, WireValue};
 use super::{Gradient, Project, SbfVersion};
 
@@ -39,9 +41,9 @@ const FLOAT_LINE_HEIGHT: SbfVersion = SbfVersion::new(1, 1, 2);
 pub(super) fn upgrade_wire_format(
     payload: &[u8],
     version: SbfVersion,
-) -> Result<Vec<u8>, WireError> {
+) -> Result<Cow<'_, [u8]>, WireError> {
     if version >= FLOAT_LINE_HEIGHT {
-        return Ok(payload.to_vec());
+        return Ok(Cow::Borrowed(payload));
     }
 
     let mut project = WireMessage::decode(payload)?;
@@ -73,7 +75,7 @@ pub(super) fn upgrade_wire_format(
         })
     })?;
 
-    Ok(project.encode())
+    Ok(Cow::Owned(project.encode()))
 }
 
 /// Wraps the single font file in a font resource and drops the family name.
@@ -156,14 +158,13 @@ fn spread_gradient_offsets(gradient: &mut Gradient) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{HEADER_LENGTH, SIGNATURE, decode};
+    use super::super::{SIGNATURE, decode};
     use super::*;
 
     fn file(version: SbfVersion, project: &WireMessage) -> Vec<u8> {
         let mut bytes = SIGNATURE.to_vec();
         bytes.extend_from_slice(&[version.major, version.minor, version.patch]);
         bytes.extend_from_slice(&project.encode());
-        assert_eq!(bytes.len(), HEADER_LENGTH + project.encode().len());
 
         bytes
     }
@@ -209,7 +210,7 @@ mod tests {
         let layout = project.layout.unwrap();
 
         assert_eq!(font.fonts.len(), 1);
-        assert_eq!(font.fonts[0].font, b"font bytes");
+        assert_eq!(font.fonts[0].font, &b"font bytes"[..]);
         assert_eq!(font.size, 32);
         assert_eq!(font.line_height, 2.0);
         assert_eq!(font.sharp, 80);
@@ -251,7 +252,7 @@ mod tests {
         let project = decode(&file(SbfVersion::new(1, 1, 1), &project)).unwrap();
         let font = project.style.unwrap().font.unwrap();
 
-        assert_eq!(font.fonts[0].font, [1, 2]);
+        assert_eq!(font.fonts[0].font, &[1, 2][..]);
         assert_eq!(font.size, 48);
         assert_eq!(font.line_height, 1.0);
     }

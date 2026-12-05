@@ -4,11 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "gsmith"
 path = "src/main.rs"
 
 [dependencies]
-anyhow = "1.0.105"
-glyphsmith-core = { version = "0.1.0", path = "../glyphsmith-core" }
+anyhow.workspace = true
+glyphsmith-core.workspace = true
 clap = { version = "4.6.10", features = ["derive"] }

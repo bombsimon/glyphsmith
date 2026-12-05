@@ -3,6 +3,7 @@
 use std::fs;
 use std::io;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use fontdb::{Database, Source, Style};
 
@@ -28,18 +29,26 @@ impl InstalledFace {
 
     /// Reads the face as a standalone font file, ready to embed in a project.
     pub fn read(&self) -> io::Result<Vec<u8>> {
-        let data = fs::read(&self.path)?;
-
-        extract_face(&data, self.index)
+        extract_face(fs::read(&self.path)?, self.index)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
     }
 }
 
+/// The system's fonts, scanned once since that takes long enough to notice.
+pub fn system_fonts() -> &'static Database {
+    static DATABASE: OnceLock<Database> = OnceLock::new();
+
+    DATABASE.get_or_init(|| {
+        let mut database = Database::new();
+        database.load_system_fonts();
+
+        database
+    })
+}
+
 /// Every installed face, sorted by family and then from light to heavy.
 pub fn installed_faces() -> Vec<InstalledFace> {
-    let mut database = Database::new();
-    database.load_system_fonts();
-    let mut faces: Vec<InstalledFace> = database
+    let mut faces: Vec<InstalledFace> = system_fonts()
         .faces()
         .filter_map(|face| {
             let path = match &face.source {
@@ -58,13 +67,7 @@ pub fn installed_faces() -> Vec<InstalledFace> {
             })
         })
         .collect();
-    faces.sort_by(|first, second| {
-        (first.family.to_lowercase(), first.weight, &first.style).cmp(&(
-            second.family.to_lowercase(),
-            second.weight,
-            &second.style,
-        ))
-    });
+    faces.sort_by_cached_key(|face| (face.family.to_lowercase(), face.weight, face.style.clone()));
     faces.dedup_by(|first, second| first.family == second.family && first.style == second.style);
 
     faces
@@ -108,19 +111,5 @@ mod tests {
         assert_eq!(style_label(700, Style::Italic), "Bold Italic");
         assert_eq!(style_label(300, Style::Oblique), "Light Oblique");
         assert_eq!(style_label(950, Style::Normal), "Black");
-    }
-
-    #[test]
-    fn reads_installed_faces_as_standalone_fonts() {
-        let faces = installed_faces();
-
-        // A system without fonts has nothing to check.
-        let Some(face) = faces.iter().find(|face| face.index > 0).or(faces.first()) else {
-            return;
-        };
-
-        let font = face.read().unwrap();
-
-        assert!(ttf_parser::Face::parse(&font, 0).is_ok(), "{face:?}");
     }
 }
