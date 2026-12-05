@@ -114,7 +114,7 @@ mod tests {
     fn reads_installed_faces_as_standalone_fonts() {
         let faces = installed_faces();
 
-        // Build machines without fonts have nothing to check.
+        // A system without fonts has nothing to check.
         let Some(face) = faces.iter().find(|face| face.index > 0).or(faces.first()) else {
             return;
         };

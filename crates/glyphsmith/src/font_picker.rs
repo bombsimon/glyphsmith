@@ -141,7 +141,7 @@ mod tests {
 
     #[test]
     fn matches_every_search_word_in_any_order() {
-        // Build machines without fonts have nothing to check.
+        // A system without fonts has nothing to check.
         let Some(face) = installed_faces().into_iter().next() else {
             return;
         };

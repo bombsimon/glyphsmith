@@ -1,4 +1,4 @@
-//! The example projects in the repository build cleanly, for their own and other screens.
+//! The example projects make fonts without warnings, for their own and other screens.
 
 use std::fs;
 use std::path::PathBuf;

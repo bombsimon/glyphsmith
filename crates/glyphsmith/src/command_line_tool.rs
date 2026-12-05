@@ -1,4 +1,4 @@
-//! Puts the `gsmith` command line tool that ships next to the app on the PATH.
+//! Puts the `gsmith` command line tool beside the app on the PATH.
 //!
 //! The tool is linked, or its folder added to the PATH, rather than copied, so it stays the same
 //! version as the app when the app is updated.
@@ -81,7 +81,7 @@ pub fn install() -> Result<Installed> {
     platform::install(&cli, &search_path)
 }
 
-/// The `gsmith` next to the running app, which is where every package puts it.
+/// The `gsmith` beside the running app.
 fn bundled_cli() -> Result<PathBuf> {
     let app = std::env::current_exe().context("could not find the running app")?;
     let cli = app.with_file_name(CLI_NAME);
@@ -137,7 +137,7 @@ mod platform {
 
     use super::{CLI_NAME, Installed, is_on_path, replace_link};
 
-    /// Where Homebrew on Intel and most installers put command line tools.
+    /// The usual folder for command line tools that don't come with the system.
     const LINK_DIRECTORY: &str = "/usr/local/bin";
     /// AppleScript's error number when the person cancels a prompt.
     const USER_CANCELED: &str = "(-128)";

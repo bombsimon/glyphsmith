@@ -1,4 +1,4 @@
-//! Upgrades files from older snowb versions, following snowb's own `updateToNext` chain.
+//! Upgrades files from older snowb versions, one version at a time as snowb does.
 //!
 //! Most versions only added fields, which the current schema reads as defaults. The three
 //! changes that altered how a field is encoded are rewritten on the wire first.
