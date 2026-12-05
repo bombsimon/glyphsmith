@@ -50,7 +50,7 @@ binaries = [
   # Installed next to the app, where Install Command Line Tool expects it.
   { path = "gsmith" },
 ]
-formats = ["app", "dmg", "nsis", "deb", "appimage"]
+formats = ["app", "dmg", "nsis", "deb"]
 
 [package.metadata.packager.macos]
 minimum-system-version = "11.0"

@@ -160,16 +160,16 @@ screen and dark ink.
 ## Distribution
 
 [cargo-packager] builds a `.dmg` on macOS, an NSIS installer on Windows and
-a `.deb` and AppImage on Linux. Every package puts `gsmith` next to the app's
-own binary, which is where **Install Command Line Tool** looks for it:
+a `.deb` on Linux, where other distributions build from source. Every
+package puts `gsmith` next to the app's own binary, which is where **Install
+Command Line Tool** looks for it:
 
 - macOS links it from `/usr/local/bin`. If that needs root, `osascript` asks
   for an administrator password, with the paths passed as arguments rather
   than written into the script. The folders in `/etc/paths` count as being
   on the PATH, since apps opened from the Dock get a shorter PATH than
   terminals.
-- Linux links it from `~/.local/bin`, or copies it when running as an
-  AppImage, which is mounted somewhere new on every launch.
+- Linux links it from `~/.local/bin`.
 - Windows appends the folder to the user's `Path` in the registry, keeping
   the value's type so entries like `%USERPROFILE%` stay unexpanded, and
   announces the change so new terminals see it.

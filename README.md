@@ -51,11 +51,13 @@ BMFont. The target is saved with the project, so opening a project keeps it.
 
 Download the app from the [releases] page:
 
-| System                | Download                                             |
-| --------------------- | ---------------------------------------------------- |
-| macOS (Apple silicon) | `.dmg`, then drag Glyphsmith to Applications         |
-| Windows               | `-setup.exe`                                         |
-| Linux                 | `.deb`, or the `.AppImage` to run without installing |
+| System                  | Download                                     |
+| ----------------------- | -------------------------------------------- |
+| macOS (Apple silicon)   | `.dmg`, then drag Glyphsmith to Applications |
+| Windows                 | `-setup.exe`                                 |
+| Debian, Ubuntu and kin  | `.deb`                                       |
+
+On other Linux distributions, [build it](#building) yourself.
 
 The app comes with the `gsmith` command line tool. Choose **Install Command
 Line Tool…** in the Glyphsmith menu on macOS or the File menu elsewhere to put

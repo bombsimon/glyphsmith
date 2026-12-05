@@ -29,7 +29,7 @@ jobs:
           # the glibc they were built against.
           - name: Linux
             os: ubuntu-22.04
-            formats: deb,appimage
+            formats: deb
             target: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
     steps:
@@ -46,9 +46,6 @@ jobs:
         with:
           tool: cargo-packager@${{ env.CARGO_PACKAGER_VERSION }}
       - name: Build packages
-        # The AppImage tools are AppImages themselves, and runners have no FUSE to mount them.
-        env:
-          APPIMAGE_EXTRACT_AND_RUN: 1
         run: cargo packager --release --packages glyphsmith --formats ${{ matrix.formats }}
       - name: Archive the command line tool
         shell: bash
@@ -69,7 +66,6 @@ jobs:
             target/packages/*.dmg
             target/packages/*-setup.exe
             target/packages/*.deb
-            target/packages/*.AppImage
             target/packages/*.tar.gz
             target/packages/*.zip
 

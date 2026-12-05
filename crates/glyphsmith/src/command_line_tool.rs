@@ -1,7 +1,7 @@
 //! Puts the `gsmith` command line tool that ships next to the app on the PATH.
 //!
-//! The tool is linked rather than copied where possible, so it stays the same version as the
-//! app when the app is updated.
+//! The tool is linked, or its folder added to the PATH, rather than copied, so it stays the same
+//! version as the app when the app is updated.
 
 use std::path::{Path, PathBuf};
 
@@ -18,7 +18,7 @@ const CLI_NAME: &str = if cfg!(windows) {
 pub enum Installed {
     /// The tool was already reachable from the PATH at this location.
     AlreadyOnPath(PathBuf),
-    /// The tool was linked or copied here, and whether that folder is on the PATH.
+    /// The tool was linked here, and whether that folder is on the PATH.
     #[cfg(unix)]
     Placed { path: PathBuf, on_path: bool },
     /// The folder holding the tool was added to the user's PATH.
@@ -218,19 +218,7 @@ mod platform {
         std::fs::create_dir_all(&directory)
             .with_context(|| format!("could not create {}", directory.display()))?;
 
-        // An AppImage is mounted somewhere new on every launch, so a link would break.
-        if std::env::var_os("APPIMAGE").is_some() {
-            if path.symlink_metadata().is_ok() {
-                std::fs::remove_file(&path)
-                    .with_context(|| format!("could not replace {}", path.display()))?;
-            }
-
-            std::fs::copy(cli, &path)
-                .with_context(|| format!("could not copy gsmith to {}", path.display()))?;
-        } else {
-            replace_link(cli, &path)
-                .with_context(|| format!("could not link {}", path.display()))?;
-        }
+        replace_link(cli, &path).with_context(|| format!("could not link {}", path.display()))?;
 
         Ok(Installed::Placed {
             on_path: is_on_path(&directory, search_path),
