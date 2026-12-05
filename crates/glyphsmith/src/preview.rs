@@ -1,7 +1,7 @@
 //! The device screen with text drawn from the built font, the way the watch draws it.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{
     self, Color32, ColorImage, ComboBox, PopupCloseBehavior, Pos2, Rect, ScrollArea, Sense, Stroke,
@@ -9,12 +9,12 @@ use eframe::egui::{
 };
 use glyphsmith_core::bmfont::BitmapFont;
 use glyphsmith_core::device::{Device, DeviceCatalog, DeviceSource, ScreenShape, ScreenSize};
-use glyphsmith_core::sbf::ReferenceScreen;
+use glyphsmith_core::sbf::{PreviewBackground, PreviewText, Project, ReferenceScreen};
 use glyphsmith_core::target::ExportTarget;
 
 use crate::atlas::BuiltFont;
 use crate::device_art;
-use crate::text_input::SearchKey;
+use crate::text_input::{SearchKey, color_from_css, color_to_css};
 use crate::theme;
 
 /// Space around the screen when a device has no artwork to frame it.
@@ -64,6 +64,23 @@ impl Justify {
             Self::Right => "Right",
         }
     }
+
+    /// How a project file writes the alignment, where empty is left.
+    fn saved_name(self) -> &'static str {
+        match self {
+            Self::Left => "",
+            Self::Center => "center",
+            Self::Right => "right",
+        }
+    }
+
+    fn from_saved_name(name: &str) -> Self {
+        match name {
+            "center" => Self::Center,
+            "right" => Self::Right,
+            _ => Self::Left,
+        }
+    }
 }
 
 /// A piece of text placed on the screen, positioned like a `drawText` call.
@@ -95,6 +112,37 @@ impl TextLayer {
         };
 
         (left, top, width, height)
+    }
+
+    fn from_saved(saved: &PreviewText) -> Self {
+        Self {
+            text: saved.text.clone(),
+            x: saved.x,
+            y: saved.y,
+            color: color_from_css(&saved.color),
+            justify: Justify::from_saved_name(&saved.justify),
+            vertical_center: saved.vertical_center,
+        }
+    }
+
+    fn to_saved(&self) -> PreviewText {
+        PreviewText {
+            text: self.text.clone(),
+            x: self.x,
+            y: self.y,
+            color: color_to_css(self.color),
+            justify: self.justify.saved_name().to_owned(),
+            vertical_center: self.vertical_center,
+        }
+    }
+
+    /// Compares with a saved text without building one, as this is checked on every frame.
+    fn matches_saved(&self, saved: &PreviewText) -> bool {
+        self.text == saved.text
+            && (self.x, self.y) == (saved.x, saved.y)
+            && self.color == color_from_css(&saved.color)
+            && self.justify.saved_name() == saved.justify
+            && self.vertical_center == saved.vertical_center
     }
 
     /// Moves the text so its bounds sit in the middle of a screen, keeping its alignment.
@@ -239,6 +287,25 @@ impl ArtCache {
     }
 }
 
+/// A picture behind the texts, saved with the project as its path.
+struct BackgroundImage {
+    path: PathBuf,
+    /// Read when first drawn, as a project may be opened before the window can hold textures.
+    texture: Option<TextureHandle>,
+    /// Set once reading was tried, so a missing file isn't read again on every frame.
+    loaded: bool,
+}
+
+impl BackgroundImage {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            texture: None,
+            loaded: false,
+        }
+    }
+}
+
 pub struct DevicePreview {
     source: DeviceSource,
     canvas: CanvasSettings,
@@ -252,7 +319,7 @@ pub struct DevicePreview {
     playdate_screen: Device,
     device_art: ArtCache,
     pub background_color: Color32,
-    background_image: Option<TextureHandle>,
+    background_image: Option<BackgroundImage>,
     pub layers: Vec<TextLayer>,
     selected_layer: Option<usize>,
     dragged_layer: Option<usize>,
@@ -265,6 +332,8 @@ pub struct DevicePreview {
     /// Follows the available space instead of a zoom picked by the user.
     fit_to_view: bool,
     pub error: Option<String>,
+    /// Something that doesn't stop the preview, like a background image that has gone missing.
+    pub warning: Option<String>,
     /// The export target for a screen the user just picked, for the app to apply.
     picked_target: Option<ExportTarget>,
 }
@@ -309,6 +378,7 @@ impl DevicePreview {
             zoom: 1.0,
             fit_to_view: true,
             error: None,
+            warning: None,
             picked_target: None,
         }
     }
@@ -464,13 +534,115 @@ impl DevicePreview {
         self.selected_layer = Some(0);
     }
 
-    pub fn load_background_image(&mut self, ui: &Ui, path: &Path) {
-        match read_png(path) {
-            Ok(pixmap) => {
-                self.background_image = Some(texture_from_pixmap(ui, &pixmap, "background"));
-            }
-            Err(error) => self.error = Some(error),
+    /// Shows texts saved with a project.
+    pub fn load_texts(&mut self, texts: &[PreviewText]) {
+        self.layers = texts.iter().map(TextLayer::from_saved).collect();
+        self.selected_layer = (!self.layers.is_empty()).then_some(0);
+    }
+
+    /// The texts as a project saves them.
+    fn saved_texts(&self) -> Vec<PreviewText> {
+        self.layers.iter().map(TextLayer::to_saved).collect()
+    }
+
+    /// Whether the texts are the ones in `saved`.
+    fn texts_match(&self, saved: &[PreviewText]) -> bool {
+        self.layers.len() == saved.len()
+            && self
+                .layers
+                .iter()
+                .zip(saved)
+                .all(|(layer, saved)| layer.matches_saved(saved))
+    }
+
+    /// Shows the background saved with a project, or the screen's colour when it has none.
+    pub fn load_background(&mut self, saved: Option<&PreviewBackground>) {
+        let saved_color = saved.map_or("", |background| background.color.as_str());
+        self.background_color = self.saved_background_color(saved_color);
+        self.set_background_image(
+            saved
+                .filter(|background| !background.image_path.is_empty())
+                .map(|background| PathBuf::from(&background.image_path)),
+        );
+    }
+
+    fn set_background_image(&mut self, path: Option<PathBuf>) {
+        self.background_image = path.map(BackgroundImage::new);
+        self.warning = None;
+    }
+
+    /// The background as a project saves it, with the screen's own colour left out.
+    fn saved_background(&self) -> Option<PreviewBackground> {
+        let color = if self.background_color == screen_colors(&self.device_id).0 {
+            String::new()
+        } else {
+            color_to_css(self.background_color)
+        };
+        let image_path = self
+            .background_image
+            .as_ref()
+            .map(|image| image.path.to_string_lossy().into_owned())
+            .unwrap_or_default();
+
+        (!color.is_empty() || !image_path.is_empty())
+            .then_some(PreviewBackground { color, image_path })
+    }
+
+    fn background_matches(&self, saved: Option<&PreviewBackground>) -> bool {
+        let saved_color = saved.map_or("", |background| background.color.as_str());
+        let saved_path = saved.map_or("", |background| background.image_path.as_str());
+        let same_image = match &self.background_image {
+            Some(image) => image.path.as_os_str() == saved_path,
+            None => saved_path.is_empty(),
+        };
+
+        same_image && self.background_color == self.saved_background_color(saved_color)
+    }
+
+    /// A saved colour, where empty means the screen's own.
+    fn saved_background_color(&self, saved: &str) -> Color32 {
+        if saved.is_empty() {
+            screen_colors(&self.device_id).0
+        } else {
+            color_from_css(saved)
         }
+    }
+
+    /// Whether the project holds the texts and background shown.
+    pub fn matches_project(&self, project: &Project) -> bool {
+        self.texts_match(&project.preview_texts)
+            && self.background_matches(project.preview_background.as_ref())
+    }
+
+    /// Stores the texts and background in the project, to be saved with it.
+    pub fn save_to_project(&self, project: &mut Project) {
+        project.preview_texts = self.saved_texts();
+        project.preview_background = self.saved_background();
+    }
+
+    /// The background picture's texture, read the first time it is drawn.
+    ///
+    /// A missing or broken file only warns, and its path is kept so saving doesn't lose it.
+    fn background_texture(&mut self, ui: &Ui) -> Option<TextureHandle> {
+        let image = self.background_image.as_mut()?;
+
+        if !image.loaded {
+            image.loaded = true;
+
+            match tiny_skia::Pixmap::load_png(&image.path) {
+                Ok(pixmap) => {
+                    image.texture = Some(texture_from_pixmap(ui, &pixmap, "background"));
+                }
+                Err(error) => {
+                    self.warning = Some(format!(
+                        "The background image {} couldn't be shown: {error}",
+                        image.path.display()
+                    ));
+                }
+            }
+        }
+
+        image.texture.clone()
     }
 
     /// The screen to preview on, for the window's toolbar.
@@ -599,9 +771,13 @@ impl DevicePreview {
                 egui::color_picker::Alpha::Opaque,
             );
 
-            if self.background_image.is_some() {
-                if ui.button("Remove Image").clicked() {
-                    self.background_image = None;
+            if let Some(image) = &self.background_image {
+                if ui
+                    .button("Remove Image")
+                    .on_hover_text(image.path.display().to_string())
+                    .clicked()
+                {
+                    self.set_background_image(None);
                 }
             } else if ui
                 .button("Image…")
@@ -611,7 +787,7 @@ impl DevicePreview {
                     .add_filter("PNG image", &["png"])
                     .pick_file()
             {
-                self.load_background_image(ui, &path);
+                self.set_background_image(Some(path));
             }
         });
 
@@ -879,6 +1055,7 @@ impl DevicePreview {
 
     /// Draws the device with every text layer, letting layers be dragged around.
     pub fn canvas(&mut self, ui: &mut Ui, built: Option<&BuiltFont>) {
+        let background_texture = self.background_texture(ui);
         let device = selected_device(
             &self.device_id,
             &self.custom_screen,
@@ -916,7 +1093,7 @@ impl DevicePreview {
 
         painter.rect_filled(mapping.screen_rect, 0.0, self.background_color);
 
-        if let Some(background) = &self.background_image {
+        if let Some(background) = &background_texture {
             painter.image(
                 background.id(),
                 mapping.screen_rect,
@@ -1282,7 +1459,8 @@ fn load_device_texture(
     name: &str,
     remove_white: bool,
 ) -> Result<TextureHandle, String> {
-    let mut pixmap = read_png(path)?;
+    let mut pixmap = tiny_skia::Pixmap::load_png(path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
 
     if remove_white {
         let (width, height) = (pixmap.width() as usize, pixmap.height() as usize);
@@ -1290,11 +1468,6 @@ fn load_device_texture(
     }
 
     Ok(texture_from_pixmap(ui, &pixmap, name))
-}
-
-fn read_png(path: &Path) -> Result<tiny_skia::Pixmap, String> {
-    tiny_skia::Pixmap::load_png(path)
-        .map_err(|error| format!("could not read {}: {error}", path.display()))
 }
 
 /// Uploads a picture, smoothed when scaled, as artwork and backgrounds are photos.
@@ -1349,6 +1522,49 @@ mod tests {
         fn screen_side_for_test(&self) -> Option<u32> {
             self.reference_screen().map(|screen| screen.shorter_side())
         }
+    }
+
+    #[test]
+    fn texts_survive_saving_with_the_project() {
+        let mut preview =
+            DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
+        preview.layers = vec![
+            layer(Justify::Right, true),
+            TextLayer {
+                color: Color32::from_rgb(255, 128, 0),
+                ..layer(Justify::Left, false)
+            },
+        ];
+        preview.background_color = Color32::DARK_BLUE;
+        preview.set_background_image(Some(PathBuf::from("/designs/face.png")));
+        let mut project = sample_project();
+        preview.save_to_project(&mut project);
+
+        let mut reopened =
+            DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
+        reopened.load_texts(&project.preview_texts);
+        reopened.load_background(project.preview_background.as_ref());
+
+        assert_eq!(reopened.layers, preview.layers);
+        assert_eq!(reopened.background_color, Color32::DARK_BLUE);
+        assert!(reopened.matches_project(&project));
+
+        reopened.layers[1].x += 1;
+
+        assert!(!reopened.matches_project(&project));
+    }
+
+    #[test]
+    fn leaves_the_screen_colour_out_so_it_follows_the_screen() {
+        let mut preview =
+            DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
+        let mut project = sample_project();
+        preview.save_to_project(&mut project);
+
+        preview.select_device(Device::PLAYDATE_ID.to_owned());
+
+        assert_eq!(project.preview_background, None);
+        assert!(preview.matches_project(&project));
     }
 
     #[test]

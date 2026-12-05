@@ -124,20 +124,28 @@ impl StudioApp {
 
         match project_path {
             Some(path) => app.open_path(&path),
-            None => app.reset_preview_text(),
+            None => app.show_project_preview(),
         }
 
         app
     }
 
-    fn reset_preview_text(&mut self) {
-        let text: String = self
-            .document
-            .project
-            .characters()
-            .take(PREVIEW_TEXT_LENGTH)
-            .collect();
-        self.preview.reset_layers(&text);
+    /// Shows the texts and background saved with the project, starting with a line of its
+    /// characters when it has no texts.
+    fn show_project_preview(&mut self) {
+        let project = &mut self.document.project;
+
+        if project.preview_texts.is_empty() {
+            let text: String = project.characters().take(PREVIEW_TEXT_LENGTH).collect();
+            self.preview.reset_layers(&text);
+        } else {
+            self.preview.load_texts(&project.preview_texts);
+        }
+
+        self.preview
+            .load_background(project.preview_background.as_ref());
+        // A starting text isn't an edit, so the project isn't marked as changed.
+        self.preview.save_to_project(project);
     }
 
     fn open_path(&mut self, path: &Path) {
@@ -162,7 +170,7 @@ impl StudioApp {
                     )));
                 }
 
-                self.reset_preview_text();
+                self.show_project_preview();
             }
             Err(error) => {
                 self.status = Some(Status::Error(format!(
@@ -192,7 +200,7 @@ impl StudioApp {
             self.document = Document::new();
             self.needs_rebuild = true;
             self.glyph_panel = GlyphPanel::new();
-            self.reset_preview_text();
+            self.show_project_preview();
         }
     }
 
@@ -476,7 +484,7 @@ impl StudioApp {
             ui.colored_label(ui.visuals().error_fg_color, small(error));
         }
 
-        for warning in warnings {
+        for warning in warnings.iter().chain(&self.preview.warning) {
             ui.colored_label(ui.visuals().warn_fg_color, small(warning));
         }
 
@@ -628,6 +636,12 @@ impl eframe::App for StudioApp {
         {
             target.set_on(&mut self.document.project);
             project_changed = true;
+        }
+
+        // Texts and the background are saved with the project, but changing them needs no rebuild.
+        if !self.preview.matches_project(&self.document.project) {
+            self.preview.save_to_project(&mut self.document.project);
+            self.document.has_unsaved_changes = true;
         }
 
         if project_changed {

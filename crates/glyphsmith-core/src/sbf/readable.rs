@@ -280,7 +280,7 @@ pub(crate) mod base64_bytes {
 mod tests {
     use std::collections::HashMap;
 
-    use super::super::{GlyphSource, Metric, ReferenceScreen};
+    use super::super::{GlyphSource, Metric, PreviewBackground, PreviewText, ReferenceScreen};
     use super::*;
     use crate::test_support::sample_project;
 
@@ -304,6 +304,15 @@ mod tests {
             scale: 0.85,
         });
         project.export_screens = vec![ReferenceScreen::of_size(260, 260)];
+        project.preview_texts = vec![PreviewText {
+            text: "12:34".to_owned(),
+            x: 227,
+            ..Default::default()
+        }];
+        project.preview_background = Some(PreviewBackground {
+            color: "rgba(0,0,64,1)".to_owned(),
+            image_path: "face.png".to_owned(),
+        });
 
         let (text, parsed) = round_trip(&project);
 
@@ -311,6 +320,7 @@ mod tests {
         assert!(text.contains(r#"font_files = ["comic.font-0.ttf"]"#));
         assert!(text.contains(r#"letter = "U+F004""#), "{text}");
         assert!(text.contains("[[project.export_screens]]"), "{text}");
+        assert!(text.contains("[[project.preview_texts]]"), "{text}");
         assert!(text.len() < 8_000, "font bytes leaked into the TOML");
     }
 
