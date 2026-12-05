@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use egui::{
-    Color32, ColorImage, ComboBox, PopupCloseBehavior, Pos2, Rect, Sense, Stroke, StrokeKind,
-    TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
+    Color32, ColorImage, ComboBox, PopupCloseBehavior, Pos2, Rect, ScrollArea, Sense, Stroke,
+    StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
 };
 use glyphsmith_core::bmfont::BitmapFont;
 use glyphsmith_core::device::{Device, DeviceCatalog, DeviceSource, ScreenShape};
@@ -38,6 +38,9 @@ const PLAYDATE_SCREEN_OFFSET: Vec2 = vec2(74.0, 56.0);
 const PLAYDATE_SCREEN_COLOR: Color32 = Color32::from_rgb(0xD6, 0xD3, 0xCB);
 const PLAYDATE_INK_COLOR: Color32 = Color32::from_rgb(0x31, 0x2E, 0x28);
 const DEVICE_PICKER_WIDTH: f32 = 260.0;
+/// Wide enough for long names like "Forerunner® 165 Music  (390×390 amoled)".
+const DEVICE_LIST_WIDTH: f32 = 380.0;
+const DEVICE_LIST_HEIGHT: f32 = 400.0;
 const LIST_ROW_HEIGHT: f32 = 24.0;
 const ZOOM_LABEL_WIDTH: f32 = 52.0;
 /// Each zoom step, so two steps make roughly half or double.
@@ -155,6 +158,8 @@ pub struct DevicePreview {
     /// The part of a drag that hasn't added up to a whole pixel yet.
     drag_remainder: Vec2,
     device_search: String,
+    /// Set when the device list opens, so it scrolls to the selected device once.
+    reveal_selected_device: bool,
     zoom: f32,
     /// Follows the available space instead of a zoom picked by the user.
     fit_to_view: bool,
@@ -197,6 +202,7 @@ impl DevicePreview {
             dragged_layer: None,
             drag_remainder: Vec2::ZERO,
             device_search: String::new(),
+            reveal_selected_device: false,
             zoom: 1.0,
             fit_to_view: true,
             error: None,
@@ -356,15 +362,20 @@ impl DevicePreview {
             .device()
             .map(Self::device_label)
             .unwrap_or_else(|| "No devices".to_owned());
-        ComboBox::from_id_salt("device")
+        let picker = ComboBox::from_id_salt("device")
             .selected_text(selected_name)
             .width(DEVICE_PICKER_WIDTH)
-            .height(400.0)
+            // The list scrolls on its own below the search field, which stays in view.
+            .height(f32::INFINITY)
             // Clicking the search field must not close the list.
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| self.device_list(ui))
             .response
             .on_hover_text("The screen to preview on");
+
+        if picker.clicked() {
+            self.reveal_selected_device = true;
+        }
     }
 
     /// Zoom out, the zoom level, zoom in and fitting, as in other canvas apps.
@@ -534,6 +545,7 @@ impl DevicePreview {
 
     /// A search field and the devices matching it. Enter picks the first match.
     fn device_list(&mut self, ui: &mut Ui) {
+        ui.set_width(DEVICE_LIST_WIDTH);
         let search = ui.add(
             egui::TextEdit::singleline(&mut self.device_search)
                 .hint_text("Search, e.g. fenix 8")
@@ -544,43 +556,94 @@ impl DevicePreview {
             search.request_focus();
         }
 
-        let matches: Vec<(String, String)> = self
+        let matches: Vec<(String, String, String)> = self
             .always_offered()
             .into_iter()
             .chain(&self.catalog.devices)
-            .map(|device| (device.id.clone(), Self::device_label(device)))
-            .filter(|(id, label)| matches_search(&format!("{label} {id}"), &self.device_search))
+            .map(|device| {
+                (
+                    device.id.clone(),
+                    device.display_name.clone(),
+                    Self::screen_description(device),
+                )
+            })
+            .filter(|(id, name, screen)| {
+                matches_search(&format!("{name} {screen} {id}"), &self.device_search)
+            })
             .collect();
         let enter_pressed =
             search.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
 
-        if enter_pressed && let Some((id, _)) = matches.first() {
+        if enter_pressed && let Some((id, _, _)) = matches.first() {
             self.pick_device(id.clone());
             ui.close();
 
             return;
         }
 
-        if matches.is_empty() {
-            ui.label("No matching devices");
+        ui.add_space(4.0);
+        let mut list = ScrollArea::vertical()
+            .max_height(DEVICE_LIST_HEIGHT)
+            // A fixed size, since a popup sized from the previous frame's matches stays small
+            // when more matches come back.
+            .auto_shrink(false);
+
+        // New matches start from the top, not wherever the previous ones were scrolled to.
+        if search.changed() {
+            list = list.vertical_scroll_offset(0.0);
         }
 
-        for (id, label) in matches {
-            if ui.selectable_label(self.device_id == id, label).clicked() {
-                self.pick_device(id);
-                ui.close();
+        list.show(ui, |ui| {
+            if matches.is_empty() {
+                ui.label("No matching devices");
             }
+
+            for (id, name, screen) in matches {
+                let selected = self.device_id == id;
+                let screen = egui::RichText::new(screen).color(theme::secondary_text_color(ui));
+                let row = ui
+                    .add(
+                        egui::Button::selectable(selected, name.as_str())
+                            .right_text(screen)
+                            .truncate()
+                            .min_size(vec2(ui.available_width(), 0.0)),
+                    )
+                    .on_hover_text(&name);
+
+                if selected && self.reveal_selected_device {
+                    row.scroll_to_me(Some(egui::Align::Center));
+                    self.reveal_selected_device = false;
+                }
+
+                if row.clicked() {
+                    self.pick_device(id);
+                    ui.close();
+                }
+            }
+        });
+    }
+
+    /// A device's resolution and kind of display, like "454×454 amoled".
+    fn screen_description(device: &Device) -> String {
+        let size = format!("{}×{}", device.width, device.height);
+        // Generic screens have no display type, but a 1-bit screen is worth knowing about.
+        let display = match device.display_type.as_str() {
+            "" if device.bits_per_pixel == 1 => "1-bit",
+            display => display,
+        };
+
+        if display.is_empty() {
+            size
+        } else {
+            format!("{size} {display}")
         }
     }
 
     fn device_label(device: &Device) -> String {
-        if device.display_type.is_empty() {
-            return device.display_name.clone();
-        }
-
         format!(
-            "{}  ({}×{} {})",
-            device.display_name, device.width, device.height, device.display_type
+            "{}  ({})",
+            device.display_name,
+            Self::screen_description(device)
         )
     }
 
@@ -1405,5 +1468,23 @@ mod tests {
             layer(Justify::Left, true).bounds(&font).1,
             100 - font.line_height / 2
         );
+    }
+
+    #[test]
+    fn describes_watches_and_generic_screens_alike() {
+        let round = Device::generic(454, 454, ScreenShape::Round);
+
+        assert_eq!(DevicePreview::device_label(&round), "Round  (454×454)");
+        assert_eq!(
+            DevicePreview::device_label(&Device::playdate()),
+            "Playdate  (400×240 1-bit)"
+        );
+
+        let watch = Device {
+            display_type: "amoled".to_owned(),
+            ..round
+        };
+
+        assert_eq!(DevicePreview::screen_description(&watch), "454×454 amoled");
     }
 }

@@ -135,14 +135,12 @@ impl Device {
 
         Self {
             id: format!("{shape_name}-{width}x{height}"),
-            display_name: format!(
-                "{} {width}×{height}",
-                if shape == ScreenShape::Round {
-                    "Round"
-                } else {
-                    "Square"
-                }
-            ),
+            display_name: if shape == ScreenShape::Round {
+                "Round"
+            } else {
+                "Square"
+            }
+            .to_owned(),
             width,
             height,
             shape,
@@ -161,7 +159,7 @@ impl Device {
     pub fn playdate() -> Self {
         Self {
             id: Self::PLAYDATE_ID.to_owned(),
-            display_name: "Playdate 400×240".to_owned(),
+            display_name: "Playdate".to_owned(),
             bits_per_pixel: 1,
             ..Self::generic(400, 240, ScreenShape::Rectangle)
         }
