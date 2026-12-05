@@ -1,9 +1,8 @@
 //! The open project and reading and writing it to disk.
 
-use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use glyphsmith_core::project::new_project;
 use glyphsmith_core::project_file::{ProjectFormat, project_stem};
 use glyphsmith_core::sbf::Project;
@@ -32,7 +31,7 @@ impl Document {
 
     /// Opens a `.sbf` file or its readable `.toml` form.
     pub fn open(path: &Path) -> Result<Self> {
-        let mut project = Self::format(path).read(path)?;
+        let mut project = Self::format(path)?.read(path)?;
         // snowb files may lack entries for some characters, which the editor expects.
         project.fill_glyph_entries();
 
@@ -43,9 +42,9 @@ impl Document {
         })
     }
 
-    /// Saves as readable TOML when the path ends in `.toml`, otherwise as `.sbf`.
+    /// Saves as readable TOML when the path ends in `.toml`, or as `.sbf` when it ends in that.
     pub fn save_as(&mut self, path: &Path) -> Result<()> {
-        Self::format(path).write(&self.project, path)?;
+        Self::format(path)?.write(&self.project, path)?;
         self.path = Some(path.to_path_buf());
         self.has_unsaved_changes = false;
 
@@ -53,17 +52,21 @@ impl Document {
     }
 
     pub fn title(&self) -> String {
-        let name = self
-            .path
-            .as_deref()
-            .and_then(Path::file_name)
-            .map_or(Cow::Borrowed("Untitled"), |name| name.to_string_lossy());
+        let name = self.path.as_deref().and_then(Path::file_name).map_or_else(
+            || "Untitled".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
 
         if self.has_unsaved_changes {
             format!("{name} •")
         } else {
-            name.into_owned()
+            name
         }
+    }
+
+    /// A file name for saving in `format`, from the project's name.
+    pub fn file_name_for(&self, format: ProjectFormat) -> String {
+        format!("{}.{}", self.export_stem(), extension(format))
     }
 
     /// A file name for exports, from the project's file without its extensions.
@@ -74,8 +77,39 @@ impl Document {
             .unwrap_or_else(|| "font".to_owned())
     }
 
-    fn format(path: &Path) -> ProjectFormat {
-        ProjectFormat::from_path(path).unwrap_or(ProjectFormat::Binary)
+    /// The format a path names, refusing others rather than guessing one.
+    fn format(path: &Path) -> Result<ProjectFormat> {
+        ProjectFormat::from_path(path).with_context(|| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+
+            format!("{name} needs to end in .sbf or .toml")
+        })
+    }
+}
+
+/// `path` ending in the extension of `format`, so the name the dialog returns can't pick another.
+///
+/// A readable name keeps what came before, like `comic.sbf.toml`, as the readable form is named.
+pub fn path_in_format(path: PathBuf, format: ProjectFormat) -> PathBuf {
+    if ProjectFormat::from_path(&path) == Some(format) {
+        return path;
+    }
+
+    match format {
+        ProjectFormat::Binary => path.with_extension(extension(format)),
+        ProjectFormat::Readable => {
+            let mut name = path.into_os_string();
+            name.push(".toml");
+
+            PathBuf::from(name)
+        }
+    }
+}
+
+fn extension(format: ProjectFormat) -> &'static str {
+    match format {
+        ProjectFormat::Binary => "sbf",
+        ProjectFormat::Readable => "toml",
     }
 }
 
@@ -105,5 +139,31 @@ mod tests {
             assert_eq!(document.title(), file_name);
             assert_eq!(document.export_stem(), "copy");
         }
+
+        assert!(document.save_as(&folder.path().join("copy.cfg")).is_err());
+        assert_eq!(document.file_name_for(ProjectFormat::Binary), "copy.sbf");
+    }
+
+    #[test]
+    fn makes_saved_names_end_in_the_chosen_format() {
+        let readable = ProjectFormat::Readable;
+        let binary = ProjectFormat::Binary;
+
+        assert_eq!(
+            path_in_format("comic.sbf".into(), readable),
+            Path::new("comic.sbf.toml")
+        );
+        assert_eq!(
+            path_in_format("comic.toml".into(), readable),
+            Path::new("comic.toml")
+        );
+        assert_eq!(
+            path_in_format("comic.toml".into(), binary),
+            Path::new("comic.sbf")
+        );
+        assert_eq!(
+            path_in_format("comic".into(), binary),
+            Path::new("comic.sbf")
+        );
     }
 }

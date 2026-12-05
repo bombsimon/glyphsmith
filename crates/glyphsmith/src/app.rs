@@ -14,13 +14,14 @@ use eframe::egui::{
 use glyphsmith_core::bmfont::{BitmapFont, BitmapFontBuilder};
 use glyphsmith_core::device::DeviceSource;
 use glyphsmith_core::export::{Export, ScreenExport, export_all, resource_folder};
+use glyphsmith_core::project_file::ProjectFormat;
 use glyphsmith_core::sbf::{Project, ReferenceScreen};
 use glyphsmith_core::screen_scale::{reference_screen, scale_for_screen};
 use glyphsmith_core::target::ExportTarget;
 
 use crate::atlas::BuiltFont;
 use crate::command_line_tool;
-use crate::document::Document;
+use crate::document::{Document, path_in_format};
 use crate::font_names::FontNames;
 use crate::font_panel::FontPanel;
 use crate::glyph_panel::GlyphPanel;
@@ -217,18 +218,21 @@ impl StudioApp {
     fn save(&mut self) {
         match self.document.path.clone() {
             Some(path) => self.save_to(&path),
-            None => self.save_as(),
+            None => self.save_as(ProjectFormat::Readable),
         }
     }
 
-    fn save_as(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("snowb project", &["sbf"])
-            .add_filter("Readable snowb project", &["toml"])
-            .set_file_name(format!("{}.sbf", self.document.export_stem()))
-            .save_file()
-        {
-            self.save_to(&path);
+    /// Saves under a new name, as readable TOML unless the `.sbf` command was chosen.
+    fn save_as(&mut self, format: ProjectFormat) {
+        let dialog = rfd::FileDialog::new().set_file_name(self.document.file_name_for(format));
+        // A `toml` filter would make macOS rename the file to its preferred `.cfg`.
+        let dialog = match format {
+            ProjectFormat::Binary => dialog.add_filter("snowb project", &["sbf"]),
+            ProjectFormat::Readable => dialog,
+        };
+
+        if let Some(path) = dialog.save_file() {
+            self.save_to(&path_in_format(path, format));
         }
     }
 
@@ -321,7 +325,8 @@ impl StudioApp {
             Command::New => self.new_document(),
             Command::Open => self.open(),
             Command::Save => self.save(),
-            Command::SaveAs => self.save_as(),
+            Command::SaveAs => self.save_as(ProjectFormat::Readable),
+            Command::SaveAsSnowb => self.save_as(ProjectFormat::Binary),
             Command::Export => self.export(),
             Command::ZoomIn => self.preview.zoom_in(),
             Command::ZoomOut => self.preview.zoom_out(),

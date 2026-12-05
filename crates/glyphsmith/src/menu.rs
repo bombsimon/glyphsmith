@@ -10,6 +10,7 @@ pub enum Command {
     Open,
     Save,
     SaveAs,
+    SaveAsSnowb,
     Export,
     ZoomIn,
     ZoomOut,
@@ -21,11 +22,12 @@ pub enum Command {
 }
 
 impl Command {
-    const FILE: [Self; 5] = [
+    const FILE: [Self; 6] = [
         Self::New,
         Self::Open,
         Self::Save,
         Self::SaveAs,
+        Self::SaveAsSnowb,
         Self::Export,
     ];
     const VIEW: [Self; 4] = [
@@ -54,6 +56,7 @@ impl Command {
             Self::Open => "Open…",
             Self::Save => "Save",
             Self::SaveAs => "Save As…",
+            Self::SaveAsSnowb => "Save as snowb Project…",
             Self::Export => "Export…",
             Self::ZoomIn => "Zoom In",
             Self::ZoomOut => "Zoom Out",
@@ -81,7 +84,9 @@ impl Command {
             Self::ActualSize => (command, Key::Num0),
             Self::ZoomToFit => (command, Key::Num9),
             Self::Quit => (command, Key::Q),
-            Self::Appearance(_) | Self::InstallCommandLineTool => return None,
+            Self::SaveAsSnowb | Self::Appearance(_) | Self::InstallCommandLineTool => {
+                return None;
+            }
         };
 
         Some(KeyboardShortcut::new(modifiers, key))
@@ -338,6 +343,7 @@ mod native {
                     &PredefinedMenuItem::close_window(None),
                     &Self::item(Command::Save),
                     &Self::item(Command::SaveAs),
+                    &Self::item(Command::SaveAsSnowb),
                     &PredefinedMenuItem::separator(),
                     &Self::item(Command::Export),
                 ],
