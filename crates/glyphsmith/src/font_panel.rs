@@ -511,6 +511,10 @@ impl FontPanel {
             );
         }
 
+        if Self::missing_fonts(ui, project, &mut self.picker) && action.is_none() {
+            return true;
+        }
+
         match action {
             Some(FontAction::Add(font)) => project.font_mut().fonts.push(font),
             Some(FontAction::MakeMain(index)) => project.move_font_to_front(index),
@@ -521,6 +525,27 @@ impl FontPanel {
         self.error = None;
 
         true
+    }
+
+    /// Offers to look for missing fonts again, and loads any a reload found, returning whether
+    /// one was.
+    fn missing_fonts(ui: &mut Ui, project: &mut Project, picker: &mut InstalledFontPicker) -> bool {
+        let fonts = project.font().map_or(&[][..], |font| font.fonts.as_slice());
+
+        if fonts.iter().any(FontResource::is_missing) {
+            ui.horizontal_wrapped(|ui| {
+                theme::caption(ui, "Install or move back the missing fonts, then");
+
+                if picker.is_loading() {
+                    ui.spinner();
+                } else if ui.small_button("Reload Fonts").clicked() {
+                    picker.request_reload();
+                }
+            });
+        }
+
+        // Fonts installed since the project was opened can now be found.
+        picker.take_reloaded() && project.load_missing_fonts()
     }
 
     /// A font in the list: its name, its role, and a menu to reorder or remove it.

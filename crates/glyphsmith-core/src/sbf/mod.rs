@@ -82,6 +82,21 @@ pub enum SbfError {
 /// snowb always gives a project a space glyph, whatever its text.
 const ALWAYS_PRESENT_GLYPH: char = ' ';
 
+impl FontSource {
+    /// The font this names, with a relative file path read from `folder`, or `None` when it
+    /// can't be found.
+    pub fn load(&self, folder: &Path) -> Option<Vec<u8>> {
+        if !self.path.is_empty() {
+            let data = std::fs::read(folder.join(&self.path)).ok()?;
+
+            // A collection's first face is the one used, as when the font was added.
+            return crate::font_file::extract_face(data, 0).ok();
+        }
+
+        crate::installed_fonts::read_installed(&self.installed_name)
+    }
+}
+
 impl FontResource {
     pub fn from_file(font: Vec<u8>, path: &Path) -> Self {
         Self {
@@ -130,6 +145,33 @@ impl FontResource {
 }
 
 impl Project {
+    /// Loads fonts that were missing, like ones installed since, returning whether any were.
+    pub fn load_missing_fonts(&mut self) -> bool {
+        let Some(font) = self.style.as_mut().and_then(|style| style.font.as_mut()) else {
+            return false;
+        };
+
+        let mut loaded = false;
+
+        for resource in font
+            .fonts
+            .iter_mut()
+            .filter(|resource| resource.is_missing())
+        {
+            // Paths are absolute once a project is read, so no folder is needed.
+            if let Some(data) = resource
+                .source
+                .as_ref()
+                .and_then(|source| source.load(Path::new("")))
+            {
+                resource.font = data.into();
+                loaded = true;
+            }
+        }
+
+        loaded
+    }
+
     /// Gives every character a complete glyph entry, as snowb writes them.
     ///
     /// snowb loads the glyph list as stored without deriving it from the text, so a file
@@ -285,7 +327,7 @@ pub fn encode(project: &Project) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{SAMPLE, sample_project};
+    use crate::test_support::{SAMPLE, sample_font, sample_project};
 
     #[test]
     fn decodes_sample_project() {
@@ -413,6 +455,22 @@ mod tests {
         assert_eq!(font_markers(&moved_source), [2, 0, 1]);
         assert_eq!(source_font(&moved_source), Some(0));
         assert_eq!(source_font(&shifted_source), Some(1));
+    }
+
+    #[test]
+    fn loads_fonts_that_turn_up_after_the_project_was_opened() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("Comic.ttf");
+        let mut project = sample_project();
+        project.font_mut().fonts = vec![FontResource::from_file(Vec::new(), &path)];
+
+        assert!(!project.load_missing_fonts());
+
+        std::fs::write(&path, sample_font()).unwrap();
+
+        assert!(project.load_missing_fonts());
+        assert_eq!(project.font().unwrap().fonts[0].font, sample_font());
+        assert!(!project.load_missing_fonts());
     }
 
     #[test]

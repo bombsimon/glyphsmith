@@ -9,8 +9,6 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{FontResource, FontSource, Project, SbfError, SbfVersion};
-use crate::font_file::extract_face;
-use crate::installed_fonts;
 use crate::render::post_script_name;
 
 const HEADER_COMMENT: &str = "# snowb-bmf project in readable form, convert it back with `gsmith convert`.\n# Font and image files are relative to this file.\n\n";
@@ -193,19 +191,7 @@ pub fn read(toml_path: &Path) -> Result<Project, SbfError> {
     let folder = toml_path.parent().unwrap_or(Path::new(""));
     let text = fs::read_to_string(toml_path)?;
 
-    from_toml(&text, |source| load_font(source, folder))
-}
-
-/// The font a source names, or `None` when it can't be found.
-fn load_font(source: &FontSource, folder: &Path) -> Option<Vec<u8>> {
-    if !source.path.is_empty() {
-        let data = fs::read(folder.join(&source.path)).ok()?;
-
-        // A collection's first face is the one used, as when the font was added.
-        return extract_face(data, 0).ok();
-    }
-
-    installed_fonts::read_installed(&source.installed_name)
+    from_toml(&text, |source| source.load(folder))
 }
 
 pub(crate) fn is_zero(value: &i32) -> bool {

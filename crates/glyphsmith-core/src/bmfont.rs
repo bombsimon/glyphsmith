@@ -302,12 +302,18 @@ impl<'a> BitmapFontBuilder<'a> {
             return Err(BuildError::NoFont);
         }
 
+        let stand_in = font
+            .fonts
+            .iter()
+            .any(FontResource::is_missing)
+            .then(installed_fonts::fallback_font)
+            .flatten();
         let faces = font
             .fonts
             .iter()
             .enumerate()
             .map(|(index, resource)| {
-                let data = Self::font_data(resource, &mut warnings)?;
+                let data = Self::font_data(resource, stand_in.as_ref(), &mut warnings)?;
 
                 Face::parse(data, 0).map_err(|source| BuildError::InvalidFont { index, source })
             })
@@ -405,14 +411,14 @@ impl<'a> BitmapFontBuilder<'a> {
     /// still builds.
     fn font_data<'f>(
         resource: &'f FontResource,
+        stand_in: Option<&'f FontResource>,
         warnings: &mut Vec<String>,
     ) -> Result<&'f [u8], BuildError> {
         if !resource.is_missing() {
             return Ok(&resource.font);
         }
 
-        let stand_in = installed_fonts::fallback_font()
-            .ok_or_else(|| BuildError::MissingFont(resource.name()))?;
+        let stand_in = stand_in.ok_or_else(|| BuildError::MissingFont(resource.name()))?;
         warnings.push(format!(
             "{} is missing, so {} stands in",
             resource.name(),

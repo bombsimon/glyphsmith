@@ -3,7 +3,7 @@
 use std::fs;
 use std::io;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use fontdb::{Database, Family, Query, Source, Style};
 
@@ -35,16 +35,41 @@ impl InstalledFace {
     }
 }
 
-/// The system's fonts, scanned once since that takes long enough to notice.
-pub fn system_fonts() -> &'static Database {
-    static DATABASE: OnceLock<Database> = OnceLock::new();
+/// The system's fonts, scanned once since that takes long enough to notice, until reloaded.
+static SYSTEM_FONTS: RwLock<Option<Arc<Database>>> = RwLock::new(None);
+/// The stand-in for missing fonts, found again after a reload.
+static FALLBACK: Mutex<Option<Option<FontResource>>> = Mutex::new(None);
 
-    DATABASE.get_or_init(|| {
-        let mut database = Database::new();
-        database.load_system_fonts();
+/// The system's fonts, as they were when first asked for or last reloaded.
+pub fn system_fonts() -> Arc<Database> {
+    if let Some(database) = SYSTEM_FONTS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+    {
+        return database.clone();
+    }
 
-        database
-    })
+    SYSTEM_FONTS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(|| Arc::new(scan_system_fonts()))
+        .clone()
+}
+
+/// Scans the system's fonts again, picking up fonts installed or removed since.
+pub fn reload_system_fonts() {
+    // Scanned before taking the lock, so builds can keep using the old fonts meanwhile.
+    let database = Arc::new(scan_system_fonts());
+    *SYSTEM_FONTS.write().unwrap_or_else(PoisonError::into_inner) = Some(database);
+    *FALLBACK.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
+fn scan_system_fonts() -> Database {
+    let mut database = Database::new();
+    database.load_system_fonts();
+
+    database
 }
 
 /// The installed face with this PostScript name, as a standalone font file.
@@ -61,26 +86,28 @@ pub fn read_installed(post_script_name: &str) -> Option<Vec<u8>> {
 }
 
 /// A plain installed sans-serif, standing in for fonts that couldn't be loaded.
-pub fn fallback_font() -> Option<&'static FontResource> {
-    static FALLBACK: OnceLock<Option<FontResource>> = OnceLock::new();
-
+pub fn fallback_font() -> Option<FontResource> {
     FALLBACK
-        .get_or_init(|| {
-            let database = system_fonts();
-            let id = database
-                .query(&Query {
-                    families: &[Family::SansSerif],
-                    ..Default::default()
-                })
-                .or_else(|| database.faces().next().map(|face| face.id))?;
-            let name = database.face(id)?.post_script_name.clone();
-            let font = database
-                .with_face_data(id, |data, index| extract_face(data.to_vec(), index).ok())
-                .flatten()?;
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(find_fallback_font)
+        .clone()
+}
 
-            Some(FontResource::installed(font, &name))
+fn find_fallback_font() -> Option<FontResource> {
+    let database = system_fonts();
+    let id = database
+        .query(&Query {
+            families: &[Family::SansSerif],
+            ..Default::default()
         })
-        .as_ref()
+        .or_else(|| database.faces().next().map(|face| face.id))?;
+    let name = database.face(id)?.post_script_name.clone();
+    let font = database
+        .with_face_data(id, |data, index| extract_face(data.to_vec(), index).ok())
+        .flatten()?;
+
+    Some(FontResource::installed(font, &name))
 }
 
 /// Every installed face, sorted by family and then from light to heavy.

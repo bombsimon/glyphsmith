@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 
 use eframe::egui::{self, Popup, PopupCloseBehavior, ScrollArea, Ui};
-use glyphsmith_core::installed_fonts::{InstalledFace, installed_faces};
+use glyphsmith_core::installed_fonts::{InstalledFace, installed_faces, reload_system_fonts};
 
 use crate::text_input::SearchKey;
 
@@ -39,6 +39,12 @@ impl SearchableFace {
 pub struct InstalledFontPicker {
     fonts: FontList,
     search: String,
+    /// Asked for by the user, picked up the next time the picker shows.
+    reload_requested: bool,
+    /// Whether the list being loaded is a reload, which may have new fonts.
+    reloading: bool,
+    /// Set when a reload finished, until the panel has looked for missing fonts.
+    reloaded: bool,
 }
 
 impl InstalledFontPicker {
@@ -46,7 +52,24 @@ impl InstalledFontPicker {
         Self {
             fonts: FontList::NotLoaded,
             search: String::new(),
+            reload_requested: false,
+            reloading: false,
+            reloaded: false,
         }
+    }
+
+    /// Scans the installed fonts again, for fonts installed while the app was open.
+    pub fn request_reload(&mut self) {
+        self.reload_requested = true;
+    }
+
+    pub fn is_loading(&self) -> bool {
+        matches!(self.fonts, FontList::NotLoaded | FontList::Loading(_)) || self.reload_requested
+    }
+
+    /// Whether a reload finished since this was last asked, so missing fonts may be found.
+    pub fn take_reloaded(&mut self) -> bool {
+        std::mem::take(&mut self.reloaded)
     }
 
     /// A button that opens a searchable list of installed fonts, returning the one picked.
@@ -67,27 +90,39 @@ impl InstalledFontPicker {
 
     fn poll_loading(&mut self, ui: &Ui) {
         match &self.fonts {
-            FontList::NotLoaded => {
-                let (sender, receiver) = channel();
-                let context = ui.ctx().clone();
-                // Scanning every font folder takes long enough to freeze the window.
-                thread::spawn(move || {
-                    let faces = installed_faces()
-                        .into_iter()
-                        .map(SearchableFace::new)
-                        .collect();
-                    let _ = sender.send(faces);
-                    context.request_repaint();
-                });
-                self.fonts = FontList::Loading(receiver);
-            }
+            FontList::Loaded(_) if self.reload_requested => self.start_loading(ui, true),
+            FontList::NotLoaded => self.start_loading(ui, false),
             FontList::Loading(receiver) => {
                 if let Ok(faces) = receiver.try_recv() {
                     self.fonts = FontList::Loaded(faces);
+                    self.reloaded = self.reloading;
                 }
             }
             FontList::Loaded(_) => {}
         }
+    }
+
+    fn start_loading(&mut self, ui: &Ui, reload: bool) {
+        let (sender, receiver) = channel();
+        let context = ui.ctx().clone();
+
+        // Scanning every font folder takes long enough to freeze the window.
+        thread::spawn(move || {
+            if reload {
+                reload_system_fonts();
+            }
+
+            let faces = installed_faces()
+                .into_iter()
+                .map(SearchableFace::new)
+                .collect();
+            let _ = sender.send(faces);
+            context.request_repaint();
+        });
+
+        self.fonts = FontList::Loading(receiver);
+        self.reload_requested = false;
+        self.reloading = reload;
     }
 
     /// The search field and matching fonts. Enter picks the first match.
@@ -123,7 +158,18 @@ impl InstalledFontPicker {
             .first()
             .filter(|_| enter_pressed)
             .map(|face| (*face).clone());
-        ui.label(format!("{} of {} fonts", matches.len(), faces.len()));
+        ui.horizontal(|ui| {
+            ui.label(format!("{} of {} fonts", matches.len(), faces.len()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("Reload")
+                    .on_hover_text("Look for fonts installed since Glyphsmith started")
+                    .clicked()
+                {
+                    self.reload_requested = true;
+                }
+            });
+        });
         ui.separator();
 
         ScrollArea::vertical()
