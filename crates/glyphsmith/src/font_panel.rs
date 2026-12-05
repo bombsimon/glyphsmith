@@ -646,7 +646,23 @@ impl FontPanel {
                     }
                 })
                 .on_hover_text("Font options");
-                ui.label(egui::RichText::new(role).color(theme::secondary_text_color(ui)));
+                // Sized for the longest role, so the style menus line up between rows.
+                let role_width = egui::WidgetText::from("Fallback")
+                    .into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Extend),
+                        f32::INFINITY,
+                        egui::TextStyle::Body,
+                    )
+                    .size()
+                    .x;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(role_width, LIST_ROW_HEIGHT),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.label(egui::RichText::new(role).color(theme::secondary_text_color(ui)));
+                    },
+                );
 
                 if let Some((family, post_script_name)) = family {
                     let current = family
