@@ -9,10 +9,13 @@ use eframe::egui::{
 use glyphsmith_core::bmfont::{SOLID_FILL, fit_line_to_characters};
 use glyphsmith_core::device::{ScreenShape, ScreenSize};
 use glyphsmith_core::font_file::extract_face;
+use glyphsmith_core::installed_fonts::{InstalledFace, InstalledFamily};
+use glyphsmith_core::render::FontAxis;
 use glyphsmith_core::sbf::{Fill, Font, FontResource, Project, ReferenceScreen};
 use glyphsmith_core::screen_scale::{reference_screen, scale_for_screen};
 use glyphsmith_core::target::ExportTarget;
 
+use crate::font_names::FontNames;
 use crate::font_picker::InstalledFontPicker;
 use crate::text_input::{color_from_css, color_to_css};
 use crate::theme;
@@ -23,9 +26,12 @@ const SIZE_LIST_HEIGHT: f32 = 360.0;
 /// snowb's stroke placements, in the order it numbers them.
 const STROKE_MODES: [(i32, &str); 3] = [(0, "Outside"), (1, "Center"), (2, "Inside")];
 const LIST_ROW_HEIGHT: f32 = 24.0;
+const STYLE_MENU_WIDTH: f32 = 110.0;
 
 enum FontAction {
     Add(FontResource),
+    /// Another face of the same installed family.
+    ChangeStyle(usize, InstalledFace),
     MakeMain(usize),
     Remove(usize),
 }
@@ -52,7 +58,7 @@ impl FontPanel {
         &mut self,
         ui: &mut Ui,
         project: &mut Project,
-        font_names: &[String],
+        font_names: &FontNames,
         screen: Option<&ReferenceScreen>,
         design_screen_installed: bool,
         screen_sizes: &[ScreenSize],
@@ -68,7 +74,8 @@ impl FontPanel {
             }
         });
         theme::section(ui, "Fonts", |ui| {
-            changed |= self.font_files(ui, project, font_names);
+            changed |= self.font_files(ui, project, font_names.names());
+            changed |= Self::variations(ui, project, font_names.axes());
         });
         theme::section(ui, "Size", |ui| {
             changed |= self.size(ui, project, screen, design_screen_installed);
@@ -458,8 +465,18 @@ impl FontPanel {
                 theme::caption(ui, "Add a font to start.");
             }
 
+            let fonts = project.font().map_or(&[][..], |font| font.fonts.as_slice());
+
             for (index, name) in font_names.iter().enumerate() {
-                if let Some(chosen) = Self::font_row(ui, index, name) {
+                let installed_name = fonts
+                    .get(index)
+                    .and_then(|font| font.source.as_ref())
+                    .map(|source| source.installed_name.as_str())
+                    .filter(|name| !name.is_empty());
+                let family =
+                    installed_name.and_then(|name| Some((self.picker.family_of(name)?, name)));
+
+                if let Some(chosen) = Self::font_row(ui, index, name, family) {
                     action = Some(chosen);
                 }
             }
@@ -517,6 +534,17 @@ impl FontPanel {
 
         match action {
             Some(FontAction::Add(font)) => project.font_mut().fonts.push(font),
+            Some(FontAction::ChangeStyle(index, face)) => match face.read() {
+                Ok(font) => {
+                    project.font_mut().fonts[index] =
+                        FontResource::installed(font, &face.post_script_name);
+                }
+                Err(error) => {
+                    self.error = Some(format!("could not read {}: {error}", face.display_name()));
+
+                    return false;
+                }
+            },
             Some(FontAction::MakeMain(index)) => project.move_font_to_front(index),
             Some(FontAction::Remove(index)) => project.remove_font(index),
             None => return false,
@@ -548,10 +576,60 @@ impl FontPanel {
         picker.take_reloaded() && project.load_missing_fonts()
     }
 
-    /// A font in the list: its name, its role, and a menu to reorder or remove it.
-    fn font_row(ui: &mut Ui, index: usize, name: &str) -> Option<FontAction> {
+    /// A slider for each axis of the variable fonts, such as weight, set for every font.
+    fn variations(ui: &mut Ui, project: &mut Project, axes: &[FontAxis]) -> bool {
+        let mut changed = false;
+
+        for axis in axes {
+            let settings = &mut project.font_mut().variation_settings;
+            let stored = settings.get(&axis.tag).copied();
+            let mut value = stored.unwrap_or(axis.default);
+
+            theme::property_row(ui, &axis.name, |ui| {
+                let slider = Slider::new(&mut value, axis.min..=axis.max).step_by(1.0);
+
+                if ui.add(slider).double_clicked() {
+                    value = axis.default;
+                }
+            });
+
+            // The font's own default needs no setting, which keeps files from listing it.
+            let wanted = (value != axis.default).then_some(value);
+
+            if wanted != stored {
+                match wanted {
+                    Some(value) => settings.insert(axis.tag.clone(), value),
+                    None => settings.remove(&axis.tag),
+                };
+                changed = true;
+            }
+        }
+
+        if !axes.is_empty() {
+            theme::caption(
+                ui,
+                "Variable font settings. Double-click a slider to reset it.",
+            );
+        }
+
+        changed
+    }
+
+    /// A font in the list: its name, its style when its family has several, its role, and a
+    /// menu to reorder or remove it.
+    ///
+    /// `family` is the installed family the font is from, with the face's PostScript name.
+    fn font_row(
+        ui: &mut Ui,
+        index: usize,
+        name: &str,
+        family: Option<(&InstalledFamily, &str)>,
+    ) -> Option<FontAction> {
         let mut action = None;
         let role = if index == 0 { "Main" } else { "Fallback" };
+        let family = family.filter(|(family, _)| family.faces.len() > 1);
+        // The style menu shows the rest of the name.
+        let name = family.map_or(name, |(family, _)| family.name.as_str());
 
         ui.horizontal(|ui| {
             ui.set_min_height(LIST_ROW_HEIGHT);
@@ -569,6 +647,28 @@ impl FontPanel {
                 })
                 .on_hover_text("Font options");
                 ui.label(egui::RichText::new(role).color(theme::secondary_text_color(ui)));
+
+                if let Some((family, post_script_name)) = family {
+                    let current = family
+                        .faces
+                        .iter()
+                        .find(|face| face.post_script_name == post_script_name);
+
+                    ComboBox::from_id_salt(("font style", index))
+                        .selected_text(current.map_or("", |face| face.style.as_str()))
+                        .width(STYLE_MENU_WIDTH)
+                        .show_ui(ui, |ui| {
+                            for face in &family.faces {
+                                let selected = face.post_script_name == post_script_name;
+
+                                if ui.selectable_label(selected, &face.style).clicked() && !selected
+                                {
+                                    action = Some(FontAction::ChangeStyle(index, face.clone()));
+                                }
+                            }
+                        });
+                }
+
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add(egui::Label::new(name).truncate());
                 });

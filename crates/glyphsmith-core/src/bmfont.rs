@@ -14,7 +14,8 @@ use crate::installed_fonts;
 use crate::pack::ShelfPacker;
 use crate::playdate;
 use crate::render::{
-    GlyphRenderer, GlyphStyle, RenderedGlyph, StrokeMode, StrokeStyle, VerticalMetrics, face_name,
+    GlyphRenderer, GlyphStyle, RenderedGlyph, StrokeMode, StrokeStyle, VerticalMetrics,
+    apply_variations, face_name,
 };
 use crate::sbf::{Fill, FontResource, Metric, Project, Style};
 use crate::target::{ExportTarget, ONE_BIT_THRESHOLD};
@@ -314,8 +315,11 @@ impl<'a> BitmapFontBuilder<'a> {
             .enumerate()
             .map(|(index, resource)| {
                 let data = Self::font_data(resource, stand_in.as_ref(), &mut warnings)?;
+                let mut face = Face::parse(data, 0)
+                    .map_err(|source| BuildError::InvalidFont { index, source })?;
+                apply_variations(&mut face, &font.variation_settings);
 
-                Face::parse(data, 0).map_err(|source| BuildError::InvalidFont { index, source })
+                Ok(face)
             })
             .collect::<Result<Vec<_>, _>>()?;
         let size = font.size as f32;

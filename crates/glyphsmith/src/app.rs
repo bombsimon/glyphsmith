@@ -445,7 +445,8 @@ impl StudioApp {
         theme::segmented(ui, &mut self.inspector_tab, &tabs);
         ui.add_space(4.0);
 
-        let font_names = self.font_names.of(&self.document.project);
+        self.font_names.refresh(&self.document.project);
+        let font_names = &self.font_names;
 
         ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -466,7 +467,7 @@ impl StudioApp {
                 InspectorTab::Glyph => self.glyph_panel.inspector(
                     ui,
                     &mut self.document.project,
-                    font_names,
+                    font_names.names(),
                     self.built.as_ref(),
                 ),
                 InspectorTab::Text => {

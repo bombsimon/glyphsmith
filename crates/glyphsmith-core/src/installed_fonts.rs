@@ -21,6 +21,30 @@ pub struct InstalledFace {
     /// The face's position in a font collection, 0 for plain font files.
     pub index: u32,
     weight: u16,
+    slanted: bool,
+}
+
+/// An installed family, such as Oswald, with its faces from light to heavy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledFamily {
+    pub name: String,
+    pub faces: Vec<InstalledFace>,
+}
+
+impl InstalledFamily {
+    /// The face to start with when the family is picked.
+    pub fn regular_face(&self) -> &InstalledFace {
+        closest_to_regular(&self.faces).expect("a family has at least one face")
+    }
+}
+
+/// The upright face nearest to regular weight, falling back to slanted ones.
+pub fn closest_to_regular<'a>(
+    faces: impl IntoIterator<Item = &'a InstalledFace>,
+) -> Option<&'a InstalledFace> {
+    faces
+        .into_iter()
+        .min_by_key(|face| (face.slanted, face.weight.abs_diff(400)))
 }
 
 impl InstalledFace {
@@ -128,6 +152,7 @@ pub fn installed_faces() -> Vec<InstalledFace> {
                 path,
                 index: face.index,
                 weight: face.weight.0,
+                slanted: face.style != Style::Normal,
             })
         })
         .collect();
@@ -135,6 +160,28 @@ pub fn installed_faces() -> Vec<InstalledFace> {
     faces.dedup_by(|first, second| first.family == second.family && first.style == second.style);
 
     faces
+}
+
+/// Every installed family, sorted by name, with its faces from light to heavy.
+pub fn installed_families() -> Vec<InstalledFamily> {
+    group_into_families(installed_faces())
+}
+
+/// Groups faces sorted by family into one entry per family.
+fn group_into_families(faces: Vec<InstalledFace>) -> Vec<InstalledFamily> {
+    let mut families: Vec<InstalledFamily> = Vec::new();
+
+    for face in faces {
+        match families.last_mut() {
+            Some(family) if family.name == face.family => family.faces.push(face),
+            _ => families.push(InstalledFamily {
+                name: face.family.clone(),
+                faces: vec![face],
+            }),
+        }
+    }
+
+    families
 }
 
 /// Names a weight and slant the way font menus do.
@@ -167,6 +214,34 @@ fn style_label(weight: u16, style: Style) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn face(family: &str, weight: u16, slant: Style) -> InstalledFace {
+        InstalledFace {
+            family: family.to_owned(),
+            style: style_label(weight, slant),
+            post_script_name: format!("{family}-{}", style_label(weight, slant)),
+            path: PathBuf::new(),
+            index: 0,
+            weight,
+            slanted: slant != Style::Normal,
+        }
+    }
+
+    #[test]
+    fn groups_faces_into_families_that_start_on_the_regular_face() {
+        let families = group_into_families(vec![
+            face("Oswald", 300, Style::Normal),
+            face("Oswald", 400, Style::Italic),
+            face("Oswald", 600, Style::Normal),
+            face("Oswald", 700, Style::Normal),
+            face("Roboto", 700, Style::Italic),
+        ]);
+
+        assert_eq!(families.len(), 2);
+        assert_eq!(families[0].faces.len(), 4);
+        assert_eq!(families[0].regular_face().style, "Light");
+        assert_eq!(families[1].regular_face().style, "Bold Italic");
+    }
 
     #[test]
     fn names_weights_and_slants() {

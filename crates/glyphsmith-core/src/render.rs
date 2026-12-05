@@ -3,12 +3,14 @@
 //! Glyphs are composited over black and reduced to brightness, since that is what the Connect IQ
 //! compiler reads from a font page.
 
+use std::collections::BTreeMap;
+
 use thiserror::Error;
 use tiny_skia::{
     Color, FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap,
     PremultipliedColorU8, Stroke, Transform,
 };
-use ttf_parser::{Face, GlyphId, OutlineBuilder, name_id};
+use ttf_parser::{Face, GlyphId, OutlineBuilder, Tag, name_id};
 
 use crate::sbf::GlyphSource;
 
@@ -151,6 +153,54 @@ pub fn font_file_name(font: &[u8]) -> String {
         .ok()
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "Unreadable font".to_owned())
+}
+
+/// An axis a variable font can be set along, such as weight from 200 to 700.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontAxis {
+    /// The four-letter tag the setting is stored under, such as `wght`.
+    pub tag: String,
+    pub name: String,
+    pub min: f32,
+    pub default: f32,
+    pub max: f32,
+}
+
+/// The axes a variable font offers, empty for other fonts.
+pub fn variation_axes(font: &[u8]) -> Vec<FontAxis> {
+    let Ok(face) = Face::parse(font, 0) else {
+        return Vec::new();
+    };
+
+    face.variation_axes()
+        .into_iter()
+        .filter(|axis| !axis.hidden)
+        .map(|axis| {
+            let tag = axis.tag.to_string();
+            let name = face
+                .names()
+                .into_iter()
+                .filter(|name| name.name_id == axis.name_id && name.is_unicode())
+                .find_map(|name| name.to_string())
+                .unwrap_or_else(|| tag.clone());
+
+            FontAxis {
+                tag,
+                name,
+                min: axis.min_value,
+                default: axis.def_value,
+                max: axis.max_value,
+            }
+        })
+        .collect()
+}
+
+/// Sets a face along the project's axes, like snowb does for every font. Axes the face lacks
+/// are skipped.
+pub fn apply_variations(face: &mut Face, settings: &BTreeMap<String, f32>) {
+    for (tag, value) in settings {
+        face.set_variation(Tag::from_bytes_lossy(tag.as_bytes()), *value);
+    }
 }
 
 /// The font's PostScript name, which names a single face of a family.

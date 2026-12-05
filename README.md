@@ -106,7 +106,9 @@ glyphsmith heart_rate.sbf     # open a project
 - **Preview** (middle): drag texts around the screen.
 - **Inspector** (right): the font, the selected glyph or the selected text.
   Font sets the target, fonts, size, characters, stroke and spacing. The
-  first font is the main font, the rest are fallbacks or icon sources. Glyph
+  first font is the main font, the rest are fallbacks or icon sources.
+  Installed fonts are picked by family and switched with a Style menu, and
+  variable fonts get a slider for each axis, such as weight. Glyph
   nudges a glyph or draws it from another font. Selecting something shows it.
 - **File** menu: New, Open, Save, Save As (the readable `.toml` form), Save as
   snowb Project (`.sbf`) and Export, which writes the target's files. Save
