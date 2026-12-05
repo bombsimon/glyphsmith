@@ -85,7 +85,7 @@ This builds `target/release/glyphsmith` and `target/release/gsmith`. To build
 the installers for your system as well, install [cargo-packager] and run:
 
 ```sh
-cargo packager --release --package glyphsmith
+cargo packager --release --packages glyphsmith
 ```
 
 They end up in `target/packages`. Pushing a tag like `v0.2.0` builds them for

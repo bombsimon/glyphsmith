@@ -49,7 +49,7 @@ jobs:
         # The AppImage tools are AppImages themselves, and runners have no FUSE to mount them.
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
-        run: cargo packager --release --package glyphsmith --formats ${{ matrix.formats }}
+        run: cargo packager --release --packages glyphsmith --formats ${{ matrix.formats }}
       - name: Archive the command line tool
         shell: bash
         run: |
