@@ -2,6 +2,7 @@
 
 use eframe::egui::{self, ComboBox, DragValue, Ui, Vec2, vec2};
 use glyphsmith_core::character;
+use glyphsmith_core::glyph_settings::GlyphSettings;
 use glyphsmith_core::sbf::{GlyphSource, Metric, Project};
 
 use crate::atlas::{BuiltFont, GLYPH_TILE_SIZE};
@@ -16,6 +17,12 @@ pub struct GlyphPanel {
     /// What is typed as the source character, kept apart so partial input like `U+F0` survives.
     source_text: String,
     source_text_glyph: Option<char>,
+    /// Settings copied from a glyph, to paste onto others.
+    copied: Option<GlyphSettings>,
+    /// The characters to give the selected glyph's settings.
+    apply_letters: String,
+    /// How the last apply went, cleared when another glyph is selected.
+    apply_result: Option<(char, String)>,
 }
 
 impl GlyphPanel {
@@ -24,6 +31,9 @@ impl GlyphPanel {
             selected: None,
             source_text: String::new(),
             source_text_glyph: None,
+            copied: None,
+            apply_letters: String::new(),
+            apply_result: None,
         }
     }
 
@@ -44,8 +54,36 @@ impl GlyphPanel {
             return false;
         };
 
+        let mut changed = self.copy_and_paste(ui, project, letter, built);
         let glyph = project.glyph_mut(letter);
+
+        theme::section(ui, "Adjust", |ui| {
+            changed |= Self::metrics(ui, glyph.adjust_metric.get_or_insert_default());
+        });
+
+        theme::section(ui, "Source", |ui| {
+            changed |= self.source(ui, letter, &mut glyph.source, font_names);
+        });
+
+        theme::section(ui, "Use for Other Glyphs", |ui| {
+            changed |= self.apply_to_others(ui, project, letter);
+        });
+
+        changed
+    }
+
+    /// The glyph's preview, with buttons to copy its settings and paste copied ones onto it.
+    fn copy_and_paste(
+        &mut self,
+        ui: &mut Ui,
+        project: &mut Project,
+        letter: char,
+        built: Option<&BuiltFont>,
+    ) -> bool {
         let mut changed = false;
+        let patched = project
+            .glyph(letter)
+            .is_some_and(|glyph| glyph.source.is_some());
 
         theme::section(
             ui,
@@ -53,7 +91,7 @@ impl GlyphPanel {
             |ui| {
                 if let Some(built) = built {
                     ui.horizontal(|ui| {
-                        built.glyph_tile(ui, letter, false, glyph.source.is_some());
+                        built.glyph_tile(ui, letter, false, patched);
 
                         if let Some(glyph) = built.font.glyph(letter) {
                             theme::caption(
@@ -70,16 +108,89 @@ impl GlyphPanel {
                         }
                     });
                 }
+
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Copy Settings")
+                        .on_hover_text("Copy this glyph's adjustments and source")
+                        .clicked()
+                    {
+                        self.copied = Some(GlyphSettings::of(project, letter));
+                    }
+
+                    let copied = self
+                        .copied
+                        .as_ref()
+                        .filter(|copied| copied.letter != letter);
+                    let hover = copied.map_or_else(
+                        || "Copy another glyph's settings first".to_owned(),
+                        |copied| {
+                            format!(
+                                "Use the settings copied from {}",
+                                character::describe(copied.letter)
+                            )
+                        },
+                    );
+
+                    if ui
+                        .add_enabled(copied.is_some(), egui::Button::new("Paste Settings"))
+                        .on_hover_text(hover)
+                        .on_disabled_hover_text("Copy another glyph's settings first")
+                        .clicked()
+                        && let Some(copied) = copied
+                    {
+                        changed = copied.apply_to(project, letter);
+                        // The character field shows the pasted source.
+                        self.source_text_glyph = None;
+                    }
+                });
             },
         );
 
-        theme::section(ui, "Adjust", |ui| {
-            changed |= Self::metrics(ui, glyph.adjust_metric.get_or_insert_default());
+        changed
+    }
+
+    /// Gives every character typed the selected glyph's settings at once.
+    fn apply_to_others(&mut self, ui: &mut Ui, project: &mut Project, letter: char) -> bool {
+        let mut changed = false;
+
+        ui.horizontal(|ui| {
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut self.apply_letters)
+                    .hint_text("Characters, e.g. !@#$%")
+                    .desired_width(ui.available_width() - 64.0),
+            );
+            let entered =
+                field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+
+            if (ui
+                .add_enabled(!self.apply_letters.is_empty(), egui::Button::new("Apply"))
+                .clicked()
+                || entered)
+                && !self.apply_letters.is_empty()
+            {
+                let settings = GlyphSettings::of(project, letter);
+                let count = settings.apply_to_all(project, &self.apply_letters);
+                let message = match count {
+                    0 => "Those glyphs already match, or aren't in the font".to_owned(),
+                    1 => "Changed 1 glyph".to_owned(),
+                    count => format!("Changed {count} glyphs"),
+                };
+                self.apply_result = Some((letter, message));
+                changed = count > 0;
+            }
         });
 
-        theme::section(ui, "Source", |ui| {
-            changed |= self.source(ui, letter, &mut glyph.source, font_names);
-        });
+        match &self.apply_result {
+            Some((applied_from, message)) if *applied_from == letter => {
+                theme::caption(ui, message.as_str());
+            }
+            _ => theme::caption(
+                ui,
+                "Copies the adjustments and source. A glyph drawn from another font as \
+                 itself makes each draw itself, an icon is copied as it is.",
+            ),
+        }
 
         changed
     }

@@ -5,6 +5,7 @@ pub mod device;
 pub mod export;
 pub mod font_file;
 pub mod fonts_xml;
+pub mod glyph_settings;
 pub mod installed_fonts;
 pub mod pack;
 pub mod playdate;
