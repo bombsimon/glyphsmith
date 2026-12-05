@@ -72,6 +72,7 @@ glyphsmith heart_rate.sbf     # open a project
   nudges a glyph or draws it from another font. Selecting something shows it.
 - **File** menu: New, Open, Save (`.sbf`, or the readable form when the file
   name ends in `.toml`) and Export, which writes the target's files.
+- **View** menu: zoom, and an Appearance choice of System, Light or Dark.
 
 ## Command line
 

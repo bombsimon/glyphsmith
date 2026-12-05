@@ -46,11 +46,17 @@ fn main() -> eframe::Result {
                 .and_then(|storage| eframe::get_value(storage, app::CANVAS_KEY))
                 .unwrap_or_default();
 
+            let appearance = creation_context
+                .storage
+                .and_then(|storage| eframe::get_value(storage, app::APPEARANCE_KEY))
+                .unwrap_or_default();
+
             Ok(Box::new(StudioApp::new(
                 &creation_context.egui_ctx,
                 project_path,
                 device_source,
                 canvas,
+                appearance,
             )))
         }),
     )

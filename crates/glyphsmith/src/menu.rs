@@ -1,6 +1,6 @@
 //! The app's commands, offered in the native menu bar on macOS and in a File menu elsewhere.
 
-use egui::{Key, KeyboardShortcut, Modifiers, Ui};
+use egui::{Key, KeyboardShortcut, Modifiers, ThemePreference, Ui};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
@@ -13,6 +13,7 @@ pub enum Command {
     ZoomOut,
     ActualSize,
     ZoomToFit,
+    Appearance(ThemePreference),
     Quit,
 }
 
@@ -30,6 +31,19 @@ impl Command {
         Self::ActualSize,
         Self::ZoomToFit,
     ];
+    const APPEARANCES: [Self; 3] = [
+        Self::Appearance(ThemePreference::System),
+        Self::Appearance(ThemePreference::Light),
+        Self::Appearance(ThemePreference::Dark),
+    ];
+
+    fn all() -> impl Iterator<Item = Self> {
+        Self::FILE
+            .into_iter()
+            .chain(Self::VIEW)
+            .chain(Self::APPEARANCES)
+            .chain([Self::Quit])
+    }
 
     fn label(self) -> &'static str {
         match self {
@@ -42,12 +56,15 @@ impl Command {
             Self::ZoomOut => "Zoom Out",
             Self::ActualSize => "Actual Size",
             Self::ZoomToFit => "Zoom to Fit",
+            Self::Appearance(ThemePreference::System) => "System",
+            Self::Appearance(ThemePreference::Light) => "Light",
+            Self::Appearance(ThemePreference::Dark) => "Dark",
             Self::Quit => "Quit Glyphsmith",
         }
     }
 
     /// The same shortcuts as other document apps, such as Preview for zooming.
-    fn shortcut(self) -> KeyboardShortcut {
+    fn shortcut(self) -> Option<KeyboardShortcut> {
         let command = Modifiers::COMMAND;
         let (modifiers, key) = match self {
             Self::New => (command, Key::N),
@@ -60,13 +77,18 @@ impl Command {
             Self::ActualSize => (command, Key::Num0),
             Self::ZoomToFit => (command, Key::Num9),
             Self::Quit => (command, Key::Q),
+            Self::Appearance(_) => return None,
         };
 
-        KeyboardShortcut::new(modifiers, key)
+        Some(KeyboardShortcut::new(modifiers, key))
     }
 
     fn id(self) -> String {
         format!("{self:?}")
+    }
+
+    fn from_id(id: &str) -> Option<Self> {
+        Self::all().find(|command| command.id() == id)
     }
 }
 
@@ -99,17 +121,27 @@ impl Menu {
 
         #[cfg(not(target_os = "macos"))]
         ui.input_mut(|input| {
-            Command::FILE
-                .into_iter()
-                .chain(Command::VIEW)
-                .chain([Command::Quit])
-                .filter(|command| input.consume_shortcut(&command.shortcut()))
+            Command::all()
+                .filter(|command| {
+                    command
+                        .shortcut()
+                        .is_some_and(|shortcut| input.consume_shortcut(&shortcut))
+                })
                 .collect()
         })
     }
 
+    /// Marks the chosen appearance in the menu bar.
+    pub fn show_appearance(&self, appearance: ThemePreference) {
+        #[cfg(target_os = "macos")]
+        self.native.show_appearance(appearance);
+
+        #[cfg(not(target_os = "macos"))]
+        let _ = appearance;
+    }
+
     /// A File menu in the toolbar, for platforms without a menu bar of their own.
-    pub fn toolbar_button(&self, ui: &mut Ui) -> Option<Command> {
+    pub fn toolbar_button(&self, ui: &mut Ui, appearance: ThemePreference) -> Option<Command> {
         if cfg!(target_os = "macos") {
             return None;
         }
@@ -135,16 +167,30 @@ impl Menu {
                     chosen = Some(command);
                 }
             }
+
+            ui.separator();
+            ui.menu_button("Appearance", |ui| {
+                for command in Command::APPEARANCES {
+                    let selected = command == Command::Appearance(appearance);
+
+                    if ui.radio(selected, command.label()).clicked() {
+                        chosen = Some(command);
+                    }
+                }
+            });
         });
 
         chosen
     }
 
     fn menu_item(ui: &mut Ui, command: Command) -> bool {
-        let shortcut = ui.ctx().format_shortcut(&command.shortcut());
+        let button = egui::Button::new(command.label());
+        let button = match command.shortcut() {
+            Some(shortcut) => button.shortcut_text(ui.ctx().format_shortcut(&shortcut)),
+            None => button,
+        };
 
-        ui.add(egui::Button::new(command.label()).shortcut_text(shortcut))
-            .clicked()
+        ui.add(button).clicked()
     }
 }
 
@@ -153,32 +199,38 @@ mod native {
     use std::sync::Arc;
     use std::sync::mpsc::{Receiver, channel};
 
+    use egui::ThemePreference;
     use muda::accelerator::{Accelerator, Code, Modifiers};
-    use muda::{AboutMetadata, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+    use muda::{AboutMetadata, CheckMenuItem, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
     use super::Command;
 
     pub struct NativeMenu {
         /// The menu bar only lives as long as this does.
         _menu: muda::Menu,
+        appearance_items: Vec<(Command, CheckMenuItem)>,
         commands: Receiver<Command>,
     }
 
     impl NativeMenu {
         pub fn install(context: &egui::Context) -> Self {
-            let menu = Self::build().expect("the menu bar is built from fixed items");
+            let appearance_items: Vec<_> = Command::APPEARANCES
+                .into_iter()
+                .map(|command| {
+                    let item =
+                        CheckMenuItem::with_id(command.id(), command.label(), true, false, None);
+
+                    (command, item)
+                })
+                .collect();
+            let menu =
+                Self::build(&appearance_items).expect("the menu bar is built from fixed items");
             menu.init_for_nsapp();
 
             let (sender, commands) = channel();
             let context = context.clone();
             MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-                let command = Command::FILE
-                    .into_iter()
-                    .chain(Command::VIEW)
-                    .chain([Command::Quit])
-                    .find(|command| command.id() == event.id().as_ref());
-
-                if let Some(command) = command {
+                if let Some(command) = Command::from_id(event.id().as_ref()) {
                     let _ = sender.send(command);
                     // The window may be idle and not drawing frames.
                     context.request_repaint();
@@ -187,12 +239,20 @@ mod native {
 
             Self {
                 _menu: menu,
+                appearance_items,
                 commands,
             }
         }
 
         pub fn take_commands(&self) -> Vec<Command> {
             self.commands.try_iter().collect()
+        }
+
+        /// Checks only the chosen appearance, since clicking a check item toggles it on its own.
+        pub fn show_appearance(&self, appearance: ThemePreference) {
+            for (command, item) in &self.appearance_items {
+                item.set_checked(*command == Command::Appearance(appearance));
+            }
         }
 
         fn item(command: Command) -> MenuItem {
@@ -207,6 +267,7 @@ mod native {
                 Command::ActualSize => (Modifiers::META, Code::Digit0),
                 Command::ZoomToFit => (Modifiers::META, Code::Digit9),
                 Command::Quit => (Modifiers::META, Code::KeyQ),
+                Command::Appearance(_) => unreachable!("appearances are check items"),
             };
 
             MenuItem::with_id(
@@ -217,7 +278,7 @@ mod native {
             )
         }
 
-        fn build() -> muda::Result<muda::Menu> {
+        fn build(appearance_items: &[(Command, CheckMenuItem)]) -> muda::Result<muda::Menu> {
             let app = Submenu::with_items(
                 "Glyphsmith",
                 true,
@@ -255,6 +316,11 @@ mod native {
                     &Self::item(Command::Export),
                 ],
             )?;
+            let appearance_entries: Vec<&dyn muda::IsMenuItem> = appearance_items
+                .iter()
+                .map(|(_, item)| item as &dyn muda::IsMenuItem)
+                .collect();
+            let appearance = Submenu::with_items("Appearance", true, &appearance_entries)?;
             let view = Submenu::with_items(
                 "View",
                 true,
@@ -263,6 +329,8 @@ mod native {
                     &Self::item(Command::ZoomToFit),
                     &Self::item(Command::ZoomIn),
                     &Self::item(Command::ZoomOut),
+                    &PredefinedMenuItem::separator(),
+                    &appearance,
                     &PredefinedMenuItem::separator(),
                     &PredefinedMenuItem::fullscreen(None),
                 ],
@@ -288,27 +356,29 @@ mod native {
 mod tests {
     use super::*;
 
-    fn every_command() -> Vec<Command> {
-        Command::FILE
-            .into_iter()
-            .chain(Command::VIEW)
-            .chain([Command::Quit])
-            .collect()
-    }
-
     #[test]
     fn commands_have_distinct_ids_and_shortcuts() {
-        let commands = every_command();
+        let commands: Vec<_> = Command::all().collect();
 
         for (index, command) in commands.iter().enumerate() {
             for other in &commands[index + 1..] {
                 assert_ne!(command.id(), other.id());
-                assert_ne!(
-                    command.shortcut(),
-                    other.shortcut(),
-                    "{command:?} and {other:?}"
-                );
+
+                if command.shortcut().is_some() {
+                    assert_ne!(
+                        command.shortcut(),
+                        other.shortcut(),
+                        "{command:?} and {other:?}"
+                    );
+                }
             }
+        }
+    }
+
+    #[test]
+    fn menu_ids_lead_back_to_their_commands() {
+        for command in Command::all() {
+            assert_eq!(Command::from_id(&command.id()), Some(command));
         }
     }
 }

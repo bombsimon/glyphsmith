@@ -3,7 +3,9 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 
-use egui::{Frame, Id, Margin, RichText, ScrollArea, Sense, Ui, Vec2, ViewportCommand};
+use egui::{
+    Frame, Id, Margin, RichText, ScrollArea, Sense, ThemePreference, Ui, Vec2, ViewportCommand,
+};
 use glyphsmith_core::bmfont::BitmapFontBuilder;
 use glyphsmith_core::device::DeviceSource;
 use glyphsmith_core::fonts_xml::Change;
@@ -67,6 +69,7 @@ pub struct StudioApp {
     shown_title: String,
     menu: Menu,
     inspector_tab: InspectorTab,
+    appearance: ThemePreference,
 }
 
 impl StudioApp {
@@ -75,8 +78,10 @@ impl StudioApp {
         project_path: Option<PathBuf>,
         device_source: DeviceSource,
         canvas: CanvasSettings,
+        appearance: ThemePreference,
     ) -> Self {
         theme::install(context);
+        context.set_theme(appearance);
         let mut app = Self {
             document: Document::new(),
             built: None,
@@ -90,7 +95,9 @@ impl StudioApp {
             shown_title: String::new(),
             menu: Menu::install(context),
             inspector_tab: InspectorTab::Font,
+            appearance,
         };
+        app.menu.show_appearance(appearance);
 
         match project_path {
             Some(path) => app.open_path(path),
@@ -270,8 +277,15 @@ impl StudioApp {
             Command::ZoomOut => self.preview.zoom_out(),
             Command::ActualSize => self.preview.actual_size(),
             Command::ZoomToFit => self.preview.zoom_to_fit(),
+            Command::Appearance(appearance) => self.set_appearance(ui, appearance),
             Command::Quit => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
         }
+    }
+
+    fn set_appearance(&mut self, ui: &Ui, appearance: ThemePreference) {
+        self.appearance = appearance;
+        ui.ctx().set_theme(appearance);
+        self.menu.show_appearance(appearance);
     }
 
     fn update_title(&mut self, ui: &Ui) {
@@ -310,12 +324,13 @@ impl StudioApp {
         // Both sides change the preview, one after the other.
         let preview = RefCell::new(&mut self.preview);
         let menu = &self.menu;
+        let appearance = self.appearance;
 
         ui.add_space((TOOLBAR_HEIGHT - ui.spacing().interact_size.y) / 2.0);
         let (menu_command, export_clicked) = egui::Sides::new().show(
             ui,
             |ui| {
-                let command = menu.toolbar_button(ui);
+                let command = menu.toolbar_button(ui, appearance);
                 preview.borrow_mut().device_picker(ui);
 
                 command
@@ -427,11 +442,13 @@ impl StudioApp {
 /// Where the chosen device source is remembered between launches.
 pub const DEVICE_SOURCE_KEY: &str = "device_source";
 pub const CANVAS_KEY: &str = "canvas";
+pub const APPEARANCE_KEY: &str = "appearance";
 
 impl eframe::App for StudioApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, DEVICE_SOURCE_KEY, self.preview.source());
         eframe::set_value(storage, CANVAS_KEY, self.preview.canvas_settings());
+        eframe::set_value(storage, APPEARANCE_KEY, &self.appearance);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
