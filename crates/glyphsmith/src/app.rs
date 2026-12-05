@@ -159,15 +159,22 @@ impl StudioApp {
                 let opened = format!("Opened {}", path.display());
                 self.status = Some(Status::Info(opened.clone()));
 
-                if let Some(reference) = reference_screen(&self.document.project).cloned()
-                    && !self.preview.select_reference_screen(&reference)
+                // The screen it was last previewed on, or else the one it was designed for.
+                let project = &self.document.project;
+                let screen = project
+                    .preview_screen
+                    .clone()
+                    .or_else(|| reference_screen(project).cloned());
+
+                if let Some(screen) = screen
+                    && !self.preview.select_reference_screen(&screen)
                 {
                     self.status = Some(Status::Warning(format!(
-                        "{opened}. It was designed for {}, which isn't in the device list, \
-                         so a {} screen stands in. Install it with the Connect IQ SDK \
-                         Manager or choose another device folder.",
-                        reference.device,
-                        reference.size_label()
+                        "{opened}. Its screen, {}, isn't in the device list, so a {} screen \
+                         stands in. Install it with the Connect IQ SDK Manager or choose \
+                         another device folder.",
+                        screen.device,
+                        screen.size_label()
                     )));
                 }
 

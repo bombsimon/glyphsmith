@@ -259,6 +259,9 @@ message Project {
 
   // What the preview screen shows behind the texts.
   PreviewBackground previewBackground = 1003;
+
+  // The screen the project was last previewed on, which it opens on again.
+  ReferenceScreen previewScreen = 1004;
 }
 
 message PreviewBackground {

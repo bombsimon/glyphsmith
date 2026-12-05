@@ -612,12 +612,27 @@ impl DevicePreview {
     pub fn matches_project(&self, project: &Project) -> bool {
         self.texts_match(&project.preview_texts)
             && self.background_matches(project.preview_background.as_ref())
+            && self.shows_screen(project.preview_screen.as_ref())
     }
 
-    /// Stores the texts and background in the project, to be saved with it.
+    /// Stores the texts, background and screen in the project, to be saved with it.
     pub fn save_to_project(&self, project: &mut Project) {
         project.preview_texts = self.saved_texts();
         project.preview_background = self.saved_background();
+        project.preview_screen = self.reference_screen();
+    }
+
+    /// Whether `screen` is the one shown, compared without describing it on every frame.
+    fn shows_screen(&self, screen: Option<&ReferenceScreen>) -> bool {
+        match (self.device(), screen) {
+            (Some(device), Some(screen)) => {
+                device.id == screen.device
+                    && (device.width as i32, device.height as i32) == (screen.width, screen.height)
+                    && device.shape.sdk_name() == screen.shape
+            }
+            (None, None) => true,
+            _ => false,
+        }
     }
 
     /// The background picture's texture, read the first time it is drawn.
@@ -1555,6 +1570,26 @@ mod tests {
     }
 
     #[test]
+    fn notices_a_new_screen_and_saves_it() {
+        let mut preview =
+            DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
+        let mut project = sample_project();
+        preview.save_to_project(&mut project);
+
+        preview.pick_device(Device::PLAYDATE_ID.to_owned());
+
+        assert!(!preview.matches_project(&project));
+
+        preview.save_to_project(&mut project);
+
+        assert!(preview.matches_project(&project));
+        assert_eq!(
+            project.preview_screen,
+            Some(Device::playdate().reference_screen())
+        );
+    }
+
+    #[test]
     fn leaves_the_screen_colour_out_so_it_follows_the_screen() {
         let mut preview =
             DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
@@ -1564,7 +1599,7 @@ mod tests {
         preview.select_device(Device::PLAYDATE_ID.to_owned());
 
         assert_eq!(project.preview_background, None);
-        assert!(preview.matches_project(&project));
+        assert!(preview.background_matches(project.preview_background.as_ref()));
     }
 
     #[test]
