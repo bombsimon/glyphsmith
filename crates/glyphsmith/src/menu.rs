@@ -14,6 +14,7 @@ pub enum Command {
     ActualSize,
     ZoomToFit,
     Appearance(ThemePreference),
+    InstallCommandLineTool,
     Quit,
 }
 
@@ -42,7 +43,7 @@ impl Command {
             .into_iter()
             .chain(Self::VIEW)
             .chain(Self::APPEARANCES)
-            .chain([Self::Quit])
+            .chain([Self::InstallCommandLineTool, Self::Quit])
     }
 
     fn label(self) -> &'static str {
@@ -59,6 +60,7 @@ impl Command {
             Self::Appearance(ThemePreference::System) => "System",
             Self::Appearance(ThemePreference::Light) => "Light",
             Self::Appearance(ThemePreference::Dark) => "Dark",
+            Self::InstallCommandLineTool => "Install Command Line Tool…",
             Self::Quit => "Quit Glyphsmith",
         }
     }
@@ -77,7 +79,7 @@ impl Command {
             Self::ActualSize => (command, Key::Num0),
             Self::ZoomToFit => (command, Key::Num9),
             Self::Quit => (command, Key::Q),
-            Self::Appearance(_) => return None,
+            Self::Appearance(_) | Self::InstallCommandLineTool => return None,
         };
 
         Some(KeyboardShortcut::new(modifiers, key))
@@ -153,6 +155,12 @@ impl Menu {
                 if Self::menu_item(ui, command) {
                     chosen = Some(command);
                 }
+            }
+
+            ui.separator();
+
+            if Self::menu_item(ui, Command::InstallCommandLineTool) {
+                chosen = Some(Command::InstallCommandLineTool);
             }
 
             ui.separator();
@@ -256,17 +264,18 @@ mod native {
         }
 
         fn item(command: Command) -> MenuItem {
-            let (modifiers, code) = match command {
-                Command::New => (Modifiers::META, Code::KeyN),
-                Command::Open => (Modifiers::META, Code::KeyO),
-                Command::Save => (Modifiers::META, Code::KeyS),
-                Command::SaveAs => (Modifiers::META | Modifiers::SHIFT, Code::KeyS),
-                Command::Export => (Modifiers::META, Code::KeyE),
-                Command::ZoomIn => (Modifiers::META, Code::Equal),
-                Command::ZoomOut => (Modifiers::META, Code::Minus),
-                Command::ActualSize => (Modifiers::META, Code::Digit0),
-                Command::ZoomToFit => (Modifiers::META, Code::Digit9),
-                Command::Quit => (Modifiers::META, Code::KeyQ),
+            let accelerator = match command {
+                Command::New => Some((Modifiers::META, Code::KeyN)),
+                Command::Open => Some((Modifiers::META, Code::KeyO)),
+                Command::Save => Some((Modifiers::META, Code::KeyS)),
+                Command::SaveAs => Some((Modifiers::META | Modifiers::SHIFT, Code::KeyS)),
+                Command::Export => Some((Modifiers::META, Code::KeyE)),
+                Command::ZoomIn => Some((Modifiers::META, Code::Equal)),
+                Command::ZoomOut => Some((Modifiers::META, Code::Minus)),
+                Command::ActualSize => Some((Modifiers::META, Code::Digit0)),
+                Command::ZoomToFit => Some((Modifiers::META, Code::Digit9)),
+                Command::Quit => Some((Modifiers::META, Code::KeyQ)),
+                Command::InstallCommandLineTool => None,
                 Command::Appearance(_) => unreachable!("appearances are check items"),
             };
 
@@ -274,7 +283,7 @@ mod native {
                 command.id(),
                 command.label(),
                 true,
-                Some(Accelerator::new(modifiers, code)),
+                accelerator.map(|(modifiers, code)| Accelerator::new(modifiers, code)),
             )
         }
 
@@ -291,6 +300,8 @@ mod native {
                             ..Default::default()
                         }),
                     ),
+                    &PredefinedMenuItem::separator(),
+                    &Self::item(Command::InstallCommandLineTool),
                     &PredefinedMenuItem::separator(),
                     &PredefinedMenuItem::services(None),
                     &PredefinedMenuItem::separator(),

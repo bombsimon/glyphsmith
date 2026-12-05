@@ -14,6 +14,7 @@ use glyphsmith_core::screen_scale::{reference_screen, scale_for_screen};
 use glyphsmith_core::target::ExportTarget;
 
 use crate::atlas::BuiltFont;
+use crate::command_line_tool;
 use crate::document::{Document, export_font};
 use crate::font_panel::FontPanel;
 use crate::glyph_panel::GlyphPanel;
@@ -278,8 +279,19 @@ impl StudioApp {
             Command::ActualSize => self.preview.actual_size(),
             Command::ZoomToFit => self.preview.zoom_to_fit(),
             Command::Appearance(appearance) => self.set_appearance(ui, appearance),
+            Command::InstallCommandLineTool => self.install_command_line_tool(),
             Command::Quit => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
         }
+    }
+
+    fn install_command_line_tool(&mut self) {
+        self.status = Some(match command_line_tool::install() {
+            Ok(installed) if installed.needs_attention() => Status::Warning(installed.message()),
+            Ok(installed) => Status::Info(installed.message()),
+            Err(error) => Status::Error(format!(
+                "Could not install the command line tool: {error:#}"
+            )),
+        });
     }
 
     fn set_appearance(&mut self, ui: &Ui, appearance: ThemePreference) {

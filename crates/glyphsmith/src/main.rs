@@ -1,5 +1,6 @@
 mod app;
 mod atlas;
+mod command_line_tool;
 mod device_art;
 mod document;
 mod font_panel;
@@ -18,7 +19,11 @@ fn main() -> eframe::Result {
     let project_path = std::env::args_os().nth(1).map(PathBuf::from);
     let viewport = egui::ViewportBuilder::default()
         .with_inner_size([1440.0, 900.0])
-        .with_min_inner_size([1000.0, 640.0]);
+        .with_min_inner_size([1000.0, 640.0])
+        .with_icon(
+            eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+                .expect("the bundled icon is a valid PNG"),
+        );
     // On macOS the toolbar continues the title bar, as in other Mac apps.
     let viewport = if cfg!(target_os = "macos") {
         viewport
