@@ -198,6 +198,27 @@ fn palette(ui: &Ui) -> &'static Palette {
     }
 }
 
+/// A button opening a menu whose items are padded like those of a dropdown.
+pub fn menu_button<'a, R>(
+    ui: &mut Ui,
+    atoms: impl egui::IntoAtoms<'a>,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::Response {
+    let config = egui::containers::menu::MenuConfig::new().style(menu_style);
+
+    egui::containers::menu::MenuButton::new(atoms)
+        .config(config)
+        .ui(ui, add_contents)
+        .0
+}
+
+/// egui's menu look, keeping the app's button padding, which egui shrinks to almost nothing.
+fn menu_style(style: &mut egui::Style) {
+    let button_padding = style.spacing.button_padding;
+    egui::containers::menu::menu_style(style);
+    style.spacing.button_padding = button_padding;
+}
+
 /// The colour behind the device preview.
 pub fn canvas_color(ui: &Ui) -> Color32 {
     palette(ui).canvas

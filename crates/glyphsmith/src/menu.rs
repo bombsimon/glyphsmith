@@ -2,6 +2,8 @@
 
 use egui::{Key, KeyboardShortcut, Modifiers, ThemePreference, Ui};
 
+use crate::theme;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     New,
@@ -150,7 +152,7 @@ impl Menu {
 
         let mut chosen = None;
 
-        ui.menu_button("File", |ui| {
+        theme::menu_button(ui, "File", |ui| {
             for command in Command::FILE {
                 if Self::menu_item(ui, command) {
                     chosen = Some(command);
@@ -169,7 +171,7 @@ impl Menu {
                 chosen = Some(Command::Quit);
             }
         });
-        ui.menu_button("View", |ui| {
+        theme::menu_button(ui, "View", |ui| {
             for command in Command::VIEW {
                 if Self::menu_item(ui, command) {
                     chosen = Some(command);

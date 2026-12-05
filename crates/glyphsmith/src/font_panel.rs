@@ -402,7 +402,7 @@ impl FontPanel {
             ui.add_space(4.0);
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.menu_button("⋯", |ui| {
+                theme::menu_button(ui, "⋯", |ui| {
                     if index > 0 && ui.button("Make Main Font").clicked() {
                         action = Some(FontAction::MakeMain(index));
                     }
@@ -411,7 +411,6 @@ impl FontPanel {
                         action = Some(FontAction::Remove(index));
                     }
                 })
-                .response
                 .on_hover_text("Font options");
                 ui.label(egui::RichText::new(role).color(theme::secondary_text_color(ui)));
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
