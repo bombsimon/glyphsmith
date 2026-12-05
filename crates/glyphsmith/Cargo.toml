@@ -53,6 +53,9 @@ formats = ["app", "dmg", "nsis", "deb"]
 
 [package.metadata.packager.macos]
 minimum-system-version = "11.0"
+# Signs the whole bundle without an identity, since macOS calls an app with only its binary
+# signed damaged once downloaded.
+signing-identity = "-"
 
 [package.metadata.packager.nsis]
 # A per-user install needs no administrator rights, like the PATH it adds to.
