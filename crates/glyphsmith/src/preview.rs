@@ -8,7 +8,7 @@ use egui::{
     StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
 };
 use glyphsmith_core::bmfont::BitmapFont;
-use glyphsmith_core::device::{Device, DeviceCatalog, DeviceSource, ScreenShape};
+use glyphsmith_core::device::{Device, DeviceCatalog, DeviceSource, ScreenShape, ScreenSize};
 use glyphsmith_core::sbf::ReferenceScreen;
 use glyphsmith_core::target::ExportTarget;
 
@@ -255,6 +255,11 @@ impl DevicePreview {
 
         // A custom screen is always there, other ids name a device that may not be installed.
         reference.device.is_empty() || reference.device == Device::CUSTOM_ID
+    }
+
+    /// Every screen shape and size among the listed devices.
+    pub fn screen_sizes(&self) -> Vec<ScreenSize> {
+        self.catalog.screen_sizes()
     }
 
     /// Whether the screen a project was designed for is in the device list.

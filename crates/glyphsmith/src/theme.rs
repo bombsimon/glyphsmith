@@ -347,6 +347,15 @@ pub fn section<R>(ui: &mut Ui, title: &str, add_contents: impl FnOnce(&mut Ui) -
     add_contents(ui)
 }
 
+/// A small heading for a group of items inside a list or popup.
+pub fn group_heading(ui: &mut Ui, title: &str) {
+    ui.label(
+        RichText::new(title)
+            .font(semibold(SMALL_SIZE))
+            .color(secondary_text_color(ui)),
+    );
+}
+
 /// A setting with its name in the label column and its controls after it.
 pub fn property_row<R>(ui: &mut Ui, label: &str, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
     ui.horizontal(|ui| {

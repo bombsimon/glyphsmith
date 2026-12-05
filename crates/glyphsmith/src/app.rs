@@ -8,6 +8,9 @@ use egui::{
 };
 use glyphsmith_core::bmfont::BitmapFontBuilder;
 use glyphsmith_core::device::DeviceSource;
+use glyphsmith_core::export::{
+    Export, ScreenExport, export_font, export_for_screens, resource_folder,
+};
 use glyphsmith_core::fonts_xml::Change;
 use glyphsmith_core::sbf::ReferenceScreen;
 use glyphsmith_core::screen_scale::{reference_screen, scale_for_screen};
@@ -15,7 +18,7 @@ use glyphsmith_core::target::ExportTarget;
 
 use crate::atlas::BuiltFont;
 use crate::command_line_tool;
-use crate::document::{Document, export_font};
+use crate::document::Document;
 use crate::font_panel::FontPanel;
 use crate::glyph_panel::GlyphPanel;
 use crate::menu::{Command, Menu};
@@ -225,26 +228,14 @@ impl StudioApp {
             return;
         };
 
-        self.status = Some(
-            match export_font(&built.font, &self.document.project.text, &path) {
-                Ok(export) => {
-                    let fonts_xml = match export.fonts_xml {
-                        Some((Change::Added, id)) => format!(", and added {id} to fonts.xml"),
-                        Some((Change::Updated, id)) => format!(", and updated {id} in fonts.xml"),
-                        Some((Change::Unchanged, _)) | None => String::new(),
-                    };
+        let project = &self.document.project;
+        let exported = export_font(&built.font, &project.text, &path, None)
+            .and_then(|export| Ok((export, export_for_screens(project, &path, None)?)));
 
-                    let written: Vec<String> = export
-                        .written
-                        .iter()
-                        .map(|path| path.display().to_string())
-                        .collect();
-
-                    Status::Info(format!("Exported {}{fonts_xml}", written.join(" and ")))
-                }
-                Err(error) => Status::Error(format!("Could not export: {error:#}")),
-            },
-        );
+        self.status = Some(match exported {
+            Ok((export, screens)) => export_status(&export, &screens),
+            Err(error) => Status::Error(format!("Could not export: {error}")),
+        });
     }
 
     fn rebuild(&mut self, ui: &Ui) {
@@ -397,6 +388,7 @@ impl StudioApp {
                         &mut self.document.project,
                         self.preview.reference_screen().as_ref(),
                         design_screen_installed,
+                        &self.preview.screen_sizes(),
                     )
                 }
                 InspectorTab::Glyph => {
@@ -448,6 +440,42 @@ impl StudioApp {
                 ui.colored_label(theme::secondary_text_color(ui), small("Ready"));
             }
         }
+    }
+}
+
+/// Says what an export wrote, warning when another size lost characters or settings.
+fn export_status(export: &Export, screens: &[ScreenExport]) -> Status {
+    let written: Vec<String> = export
+        .written
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    let mut message = format!("Exported {}", written.join(" and "));
+
+    match &export.fonts_xml {
+        Some((Change::Added, id)) => message += &format!(", added {id} to fonts.xml"),
+        Some((Change::Updated, id)) => message += &format!(", updated {id} in fonts.xml"),
+        Some((Change::Unchanged, _)) | None => {}
+    }
+
+    if !screens.is_empty() {
+        let folders: Vec<String> = screens
+            .iter()
+            .map(|screen| resource_folder(&screen.screen))
+            .collect();
+        message += &format!(", and the same for {}", folders.join(", "));
+    }
+
+    let warned: Vec<String> = screens
+        .iter()
+        .filter(|screen| !screen.warnings.is_empty())
+        .map(|screen| format!("{}×{}", screen.screen.width, screen.screen.height))
+        .collect();
+
+    if warned.is_empty() {
+        Status::Info(message)
+    } else {
+        Status::Warning(format!("{message}, with warnings at {}", warned.join(", ")))
     }
 }
 

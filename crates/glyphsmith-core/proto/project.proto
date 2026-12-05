@@ -237,4 +237,8 @@ message Project {
 
   // What the font is exported for: "connect-iq" (the default when empty), "bmfont" or "playdate".
   string target = 1000;
+
+  // Other screens the font is exported for, each scaled from the reference screen into a folder
+  // named after its shape and size. Only the size and shape are used.
+  repeated ReferenceScreen exportScreens = 1001;
 }

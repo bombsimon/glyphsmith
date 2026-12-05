@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::sbf::ReferenceScreen;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ScreenShape {
     Round,
     SemiRound,
@@ -34,6 +34,17 @@ impl ScreenShape {
             Self::Round => "round",
             Self::SemiRound => "semi-round",
             Self::SemiOctagon => "semi-octagon",
+            Self::Rectangle => "rectangle",
+        }
+    }
+
+    /// How resource folder names write the shape, which differs from the SDK's own name.
+    /// See "Family Qualifiers" under Build Configuration in the Connect IQ docs.
+    pub fn resource_qualifier(self) -> &'static str {
+        match self {
+            Self::Round => "round",
+            Self::SemiRound => "semiround",
+            Self::SemiOctagon => "semioctagon",
             Self::Rectangle => "rectangle",
         }
     }
@@ -222,6 +233,14 @@ pub struct DeviceCatalog {
     pub devices: Vec<Device>,
 }
 
+/// A screen shape and size, and the devices from an SDK that have it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScreenSize {
+    /// The shape and size, without a device.
+    pub screen: ReferenceScreen,
+    pub devices: Vec<String>,
+}
+
 impl DeviceCatalog {
     /// Screen sizes of current round watches, offered round and square when there is no SDK.
     const GENERIC_SIZES: [u32; 6] = [218, 260, 280, 360, 416, 454];
@@ -281,6 +300,35 @@ impl DeviceCatalog {
     }
 
     /// Whether these are generic screens rather than devices from an SDK.
+    /// Every distinct screen shape and size, by shape and then size.
+    pub fn screen_sizes(&self) -> Vec<ScreenSize> {
+        let mut devices = self.devices.clone();
+        devices.sort_by_key(|device| (device.shape, device.width, device.height));
+        let mut sizes: Vec<ScreenSize> = Vec::new();
+
+        for device in devices {
+            let screen = ReferenceScreen {
+                device: String::new(),
+                ..device.reference_screen()
+            };
+
+            if sizes.last().is_none_or(|size| size.screen != screen) {
+                sizes.push(ScreenSize {
+                    screen,
+                    devices: Vec::new(),
+                });
+            }
+
+            // Generic screens stand for a size, not a device.
+            if !device.display_type.is_empty() {
+                let size = sizes.last_mut().expect("a size was just added");
+                size.devices.push(device.display_name);
+            }
+        }
+
+        sizes
+    }
+
     pub fn is_generic(&self) -> bool {
         self.devices
             .iter()
@@ -449,5 +497,42 @@ mod tests {
         assert_eq!(square.shape, ScreenShape::Rectangle);
         assert_eq!(catalog.devices.len(), 12);
         assert!(catalog.devices.iter().all(|device| device.image.is_none()));
+    }
+
+    #[test]
+    fn groups_devices_by_screen_shape_and_size() {
+        let watch = |name: &str, size: u32| Device {
+            display_name: name.to_owned(),
+            display_type: "amoled".to_owned(),
+            ..Device::generic(size, size, ScreenShape::Round)
+        };
+        let catalog = DeviceCatalog {
+            devices: vec![
+                Device::generic(454, 454, ScreenShape::Rectangle),
+                watch("Forerunner 965", 454),
+                watch("Forerunner 165", 390),
+                Device::generic(454, 454, ScreenShape::Round),
+                watch("fēnix 8 47mm", 454),
+            ],
+        };
+
+        let sizes: Vec<(String, i32, Vec<String>)> = catalog
+            .screen_sizes()
+            .into_iter()
+            .map(|size| (size.screen.shape, size.screen.width, size.devices))
+            .collect();
+
+        assert_eq!(
+            sizes,
+            vec![
+                ("round".to_owned(), 390, vec!["Forerunner 165".to_owned()]),
+                (
+                    "round".to_owned(),
+                    454,
+                    vec!["Forerunner 965".to_owned(), "fēnix 8 47mm".to_owned()]
+                ),
+                ("rectangle".to_owned(), 454, vec![]),
+            ]
+        );
     }
 }

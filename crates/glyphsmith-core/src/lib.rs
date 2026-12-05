@@ -1,6 +1,7 @@
 pub mod bmfont;
 pub mod color;
 pub mod device;
+pub mod export;
 pub mod font_file;
 pub mod fonts_xml;
 pub mod installed_fonts;

@@ -316,7 +316,7 @@ pub(crate) mod base64_bytes {
 mod tests {
     use std::collections::HashMap;
 
-    use super::super::decode;
+    use super::super::{ReferenceScreen, decode};
     use super::*;
 
     const SAMPLE: &[u8] = include_bytes!("../../tests/fixtures/comic_relief_110_stroke.sbf");
@@ -451,6 +451,30 @@ mod tests {
             "{saved}"
         );
         assert_eq!(read(&path).unwrap(), project);
+    }
+
+    #[test]
+    fn keeps_export_screens() {
+        let mut project = decode(SAMPLE).unwrap();
+        project.export_screens = vec![ReferenceScreen {
+            width: 260,
+            height: 260,
+            shape: "round".to_owned(),
+            ..Default::default()
+        }];
+
+        let (text, fonts) = to_toml(&project, "comic").unwrap();
+        let fonts: HashMap<String, &[u8]> = fonts
+            .into_iter()
+            .map(|font| (font.file_name, font.content))
+            .collect();
+        let parsed = from_toml(&text, |path| {
+            Ok(fonts[path.to_string_lossy().as_ref()].to_vec())
+        })
+        .unwrap();
+
+        assert!(text.contains("[[project.export_screens]]"), "{text}");
+        assert_eq!(parsed.export_screens, project.export_screens);
     }
 
     #[test]

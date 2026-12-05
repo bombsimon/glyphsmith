@@ -2,7 +2,8 @@
 
 use std::fs;
 
-use egui::{Align, ComboBox, DragValue, Layout, Slider, Ui};
+use egui::{Align, ComboBox, DragValue, Layout, PopupCloseBehavior, ScrollArea, Slider, Ui};
+use glyphsmith_core::device::{ScreenShape, ScreenSize};
 use glyphsmith_core::font_file::extract_face;
 use glyphsmith_core::render::font_file_name;
 use glyphsmith_core::sbf::{Fill, Font, FontResource, Project, ReferenceScreen};
@@ -12,6 +13,9 @@ use glyphsmith_core::target::ExportTarget;
 use crate::font_picker::InstalledFontPicker;
 use crate::text_input::{color_from_css, color_to_css};
 use crate::theme;
+
+/// Room for about a dozen sizes before the list scrolls.
+const SIZE_LIST_HEIGHT: f32 = 360.0;
 
 /// snowb's stroke placements, in the order it numbers them.
 const STROKE_MODES: [(i32, &str); 3] = [(0, "Outside"), (1, "Center"), (2, "Inside")];
@@ -40,18 +44,24 @@ impl FontPanel {
     ///
     /// `screen` is the previewed screen, which sizes can follow.
     /// `design_screen_installed` tells whether the screen the project was designed for is in
-    /// the device list.
+    /// the device list, and `screen_sizes` are the sizes of every device in it.
     pub fn ui(
         &mut self,
         ui: &mut Ui,
         project: &mut Project,
         screen: Option<&ReferenceScreen>,
         design_screen_installed: bool,
+        screen_sizes: &[ScreenSize],
     ) -> bool {
         let mut changed = false;
 
         theme::section(ui, "Export", |ui| {
             changed |= Self::target(ui, project);
+
+            // The Playdate has one screen size.
+            if ExportTarget::of(project) != ExportTarget::Playdate {
+                changed |= Self::export_screens(ui, project, screen_sizes);
+            }
         });
         theme::section(ui, "Fonts", |ui| {
             changed |= self.font_files(ui, project);
@@ -156,6 +166,120 @@ impl FontPanel {
 
         if changed {
             target.set_on(project);
+        }
+
+        changed
+    }
+
+    /// Other screen sizes the font is exported for, each scaled into its own folder.
+    fn export_screens(ui: &mut Ui, project: &mut Project, screen_sizes: &[ScreenSize]) -> bool {
+        let scales = reference_screen(project).is_some();
+        let mut changed = false;
+        let mut sizes = screen_sizes.to_vec();
+
+        // Sizes saved with the project stay listed, so they can be unticked without the device.
+        for screen in &project.export_screens {
+            if !sizes.iter().any(|size| same_size(&size.screen, screen)) {
+                sizes.push(ScreenSize {
+                    screen: screen.clone(),
+                    devices: Vec::new(),
+                });
+            }
+        }
+
+        sizes.sort_by_key(|size| size_order(&size.screen));
+        let selected = match project.export_screens.len() {
+            0 => "None".to_owned(),
+            1 => "1 size".to_owned(),
+            count => format!("{count} sizes"),
+        };
+
+        theme::property_row(ui, "Other sizes", |ui| {
+            ui.add_enabled_ui(scales, |ui| {
+                ComboBox::from_id_salt("export-screens")
+                    .selected_text(selected)
+                    .width(ui.available_width())
+                    .height(f32::INFINITY)
+                    // Ticking a size keeps the list open for the next one.
+                    .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                    .show_ui(ui, |ui| {
+                        ScrollArea::vertical()
+                            .max_height(SIZE_LIST_HEIGHT)
+                            .show(ui, |ui| {
+                                changed |= Self::size_checklist(ui, project, &sizes)
+                            });
+                    });
+            });
+        });
+
+        let caption = if !scales {
+            "Other sizes need sizes that follow the screen.".to_owned()
+        } else if project.export_screens.is_empty() {
+            "Only the previewed size is exported.".to_owned()
+        } else {
+            let sizes: Vec<String> = project
+                .export_screens
+                .iter()
+                .map(|screen| format!("{}×{}", screen.width, screen.height))
+                .collect();
+
+            format!(
+                "Also scaled to {}, each in its own resources folder.",
+                sizes.join(", ")
+            )
+        };
+        theme::caption(ui, caption);
+
+        changed
+    }
+
+    /// A checkbox per size under a heading per shape, returning whether any was toggled.
+    fn size_checklist(ui: &mut Ui, project: &mut Project, sizes: &[ScreenSize]) -> bool {
+        let mut changed = false;
+        let mut shape = None;
+
+        for size in sizes {
+            let size_shape = ScreenShape::from_sdk(&size.screen.shape);
+
+            if shape != Some(size_shape) {
+                shape = Some(size_shape);
+                theme::group_heading(ui, shape_name(size_shape));
+            }
+
+            let position = project
+                .export_screens
+                .iter()
+                .position(|screen| same_size(screen, &size.screen));
+            let mut ticked = position.is_some();
+
+            ui.horizontal(|ui| {
+                let label = format!("{}×{}", size.screen.width, size.screen.height);
+                let mut response = ui.checkbox(&mut ticked, label);
+
+                if !size.devices.is_empty() {
+                    response = response.on_hover_text(size.devices.join("\n"));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.colored_label(
+                            theme::secondary_text_color(ui),
+                            device_count(size.devices.len()),
+                        );
+                    });
+                }
+
+                if response.changed() {
+                    match position {
+                        Some(index) => {
+                            project.export_screens.remove(index);
+                        }
+                        None => {
+                            project.export_screens.push(size.screen.clone());
+                            project.export_screens.sort_by_key(size_order);
+                        }
+                    }
+
+                    changed = true;
+                }
+            });
         }
 
         changed
@@ -531,6 +655,36 @@ impl FontPanel {
             line_join: "round".to_owned(),
             ..Default::default()
         }
+    }
+}
+
+fn same_size(first: &ReferenceScreen, second: &ReferenceScreen) -> bool {
+    (first.width, first.height, &first.shape) == (second.width, second.height, &second.shape)
+}
+
+/// Sorts sizes by shape and then by size.
+fn size_order(screen: &ReferenceScreen) -> (ScreenShape, i32, i32) {
+    (
+        ScreenShape::from_sdk(&screen.shape),
+        screen.width,
+        screen.height,
+    )
+}
+
+fn shape_name(shape: ScreenShape) -> &'static str {
+    match shape {
+        ScreenShape::Round => "Round",
+        ScreenShape::SemiRound => "Semi-round",
+        ScreenShape::SemiOctagon => "Semi-octagon",
+        ScreenShape::Rectangle => "Rectangle",
+    }
+}
+
+fn device_count(count: usize) -> String {
+    if count == 1 {
+        "1 device".to_owned()
+    } else {
+        format!("{count} devices")
     }
 }
 

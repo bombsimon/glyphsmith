@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use glyphsmith_core::bmfont::{BitmapFont, BitmapFontBuilder};
-use glyphsmith_core::fonts_xml::{self, Change, FontDeclaration};
+use glyphsmith_core::bmfont::BitmapFontBuilder;
+use glyphsmith_core::export::{self, Export, export_font, export_for_screens};
+use glyphsmith_core::fonts_xml::{self, Change};
 use glyphsmith_core::project::new_project;
 use glyphsmith_core::sbf::{self, Project, ReferenceScreen, readable};
 use glyphsmith_core::screen_scale::{reference_screen, scale_for_screen};
@@ -53,7 +54,8 @@ struct BuildArguments {
     /// The screen the font size and stroke were chosen for, like `454` or `400x240`.
     #[arg(long, value_parser = parse_screen)]
     reference_screen: Option<ReferenceScreen>,
-    /// Build for another screen, like `260` or `400x240`, scaling from the reference screen.
+    /// Build for another screen, like `260` or `400x240`, scaling from the reference screen,
+    /// instead of the screens the project is exported for.
     #[arg(long, value_parser = parse_screen)]
     screen: Option<ReferenceScreen>,
     /// The resource id for a new entry in an existing `fonts.xml` next to the output.
@@ -201,23 +203,27 @@ impl BuildArguments {
             None => project.clone(),
         };
         let font = BitmapFontBuilder::new(&built_project).build()?;
-        let files = font.files(&stem)?;
 
         for warning in &font.warnings {
             eprintln!("warning: {warning}");
         }
 
-        let folder = self.output_folder();
+        let fnt_path = self.output_folder().join(format!("{stem}.fnt"));
+        let font_id = self.font_id.as_deref();
+        print_export(&export_font(&font, &project.text, &fnt_path, font_id)?);
 
-        for file in files {
-            let path = folder.join(&file.name);
-            fs::write(&path, &file.contents)
-                .with_context(|| format!("writing {}", path.display()))?;
-            println!("wrote {}", path.display());
-        }
+        // A size given on the command line replaces the project's own list of sizes.
+        if self.screen.is_none() {
+            for screen in export_for_screens(&project, &fnt_path, font_id)? {
+                for warning in &screen.warnings {
+                    eprintln!(
+                        "warning: {}: {warning}",
+                        export::resource_folder(&screen.screen)
+                    );
+                }
 
-        if font.target == ExportTarget::ConnectIq {
-            self.update_fonts_xml(&folder, &stem, &project, &font)?;
+                print_export(&screen.export);
+            }
         }
 
         if let Some(path) = &self.save_project {
@@ -228,33 +234,18 @@ impl BuildArguments {
 
         Ok(())
     }
+}
 
-    /// Declares the font in a `fonts.xml` already in the output folder.
-    fn update_fonts_xml(
-        &self,
-        folder: &Path,
-        stem: &str,
-        project: &Project,
-        font: &BitmapFont,
-    ) -> Result<()> {
-        let mut declaration =
-            FontDeclaration::for_built_font(&format!("{stem}.fnt"), &project.text, font);
+/// Lists the files an export wrote and how it changed `fonts.xml`.
+fn print_export(export: &Export) {
+    for path in &export.written {
+        println!("wrote {}", path.display());
+    }
 
-        if let Some(id) = &self.font_id {
-            declaration.id.clone_from(id);
-        }
-
-        match fonts_xml::update_in_folder(folder, &declaration)? {
-            Some(Change::Updated) => println!(
-                "updated {} in {}",
-                declaration.filename,
-                fonts_xml::FILE_NAME
-            ),
-            Some(Change::Added) => println!("added {} to {}", declaration.id, fonts_xml::FILE_NAME),
-            Some(Change::Unchanged) | None => {}
-        }
-
-        Ok(())
+    match &export.fonts_xml {
+        Some((Change::Updated, id)) => println!("updated {id} in {}", fonts_xml::FILE_NAME),
+        Some((Change::Added, id)) => println!("added {id} to {}", fonts_xml::FILE_NAME),
+        Some((Change::Unchanged, _)) | None => {}
     }
 }
 

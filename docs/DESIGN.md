@@ -26,6 +26,7 @@ from saved settings.
   - `sbf`: the format, legacy upgrades and the readable form
   - `render`, `pack`, `bmfont`: rasterising, packing and BMFont export
   - `target`, `playdate`: export targets and the Playdate font format
+  - `export`: writing fonts, and the folders other screen sizes go in
   - `project`: defaults for new projects
   - `screen_scale`: scaling a project to other screen sizes
   - `fonts_xml`: declaring built fonts in a Connect IQ `fonts.xml`
@@ -81,6 +82,8 @@ them when saving.
   previewed one.
 - `Project.target` (1000): `connect-iq`, `bmfont` or `playdate`. Empty means
   Connect IQ, so projects without one stay as snowb wrote them.
+- `Project.exportScreens` (1001): other screens the font is exported for, by
+  shape and size, each scaled from the reference screen.
 
 ## Fonts
 
@@ -108,8 +111,16 @@ snowb exports them.
   first font's advances and line metrics, drawn underneath.
 - Padding is only needed for GPU texture filtering, which the watch doesn't
   do, so 0 is fine.
-- One reference resolution, scaled per `resources-round-<n>x<n>` folder with
-  `gsmith build --screen`.
+- One reference resolution, scaled to every size the project lists under
+  `exportScreens` (field 1001 on `Project`). Each size goes into a folder
+  named the way Connect IQ qualifies a resource folder by shape and size,
+  like `resources-round-260x260` or `resources-semiround-215x180`. Inside a
+  `resources` folder, that folder is swapped for the size's own, keeping the
+  path below it. Elsewhere the size folder is made next to the font. Folders
+  are created when missing, so ticking five sizes always gives five fonts,
+  but a `fonts.xml` is only ever updated, never created, since device
+  folders like `resources-fr965` take precedence and can't be told apart by
+  size.
 - A `fonts.xml` declares each font with `filter` set to its characters and
   `antialias="true"`. An existing `fonts.xml` next to a built font is
   streamed through `quick-xml`: the `<font>` in `<fonts>` with the same file,

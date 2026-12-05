@@ -154,6 +154,25 @@ screen. **Designed for** shows the screen the sizes are for, which the project
 opens on. To make another watch the default, preview on it, click **Design for
 This Screen** and save. Sizes are rescaled to it and rounded to whole pixels.
 
+To export every size at once, tick them under **Other sizes** in the Export
+section. The list has every screen size among your devices. The ticks are
+saved with the project, and `gsmith build` exports the same sizes unless you
+pass `--screen`. Export to `resources/fonts/time.fnt` and each size goes into
+its own Connect IQ resource folder, created when missing:
+
+```text
+resources/fonts/time.fnt                   the previewed size
+resources-round-260x260/fonts/time.fnt
+resources-round-390x390/fonts/time.fnt
+resources-semiround-215x180/fonts/time.fnt
+```
+
+Outside a `resources` folder, the size folders are made next to the font.
+Connect IQ picks the font from the folder matching each device's screen, so
+declare it with the same id in each folder's `fonts.xml` once. Exports then
+keep each declaration up to date. A size you don't need can be unticked, and
+its folder deleted.
+
 ### Patching in an icon
 
 In the readable form, add the icon font to `font_files` and point a glyph at

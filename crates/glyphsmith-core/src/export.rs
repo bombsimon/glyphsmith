@@ -1,0 +1,406 @@
+//! Writing a built font's files, for the reference screen and for other screen sizes.
+//!
+//! Each other size goes into a folder named the way Connect IQ names a resource folder for a
+//! screen shape and size, like `resources-round-260x260`, so the compiler picks the font for
+//! that size. Folders are created when missing.
+
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use thiserror::Error;
+
+use crate::bmfont::{BitmapFont, BitmapFontBuilder, BuildError};
+use crate::device::ScreenShape;
+use crate::fonts_xml::{self, Change, FontDeclaration};
+use crate::sbf::{Project, ReferenceScreen};
+use crate::screen_scale::{reference_screen, scale_for_screen};
+use crate::target::ExportTarget;
+
+/// The folder name every resource folder name starts with.
+const RESOURCES: &str = "resources";
+
+#[derive(Debug, Error)]
+pub enum ExportError {
+    #[error("{0} needs a file name")]
+    NoFileName(PathBuf),
+    #[error("other screen sizes need the screen the project is designed for")]
+    NoReferenceScreen,
+    #[error(transparent)]
+    Build(#[from] BuildError),
+    #[error("writing {path}: {source}")]
+    Write { path: PathBuf, source: io::Error },
+    #[error("updating {path}: {source}")]
+    FontsXml { path: PathBuf, source: io::Error },
+}
+
+/// What exporting one font wrote.
+#[derive(Debug)]
+pub struct Export {
+    /// Every file written, the `.fnt` first.
+    pub written: Vec<PathBuf>,
+    /// How the `fonts.xml` beside the font changed, with the font's id, when there is one.
+    pub fonts_xml: Option<(Change, String)>,
+}
+
+/// What exporting the font for another screen size wrote.
+#[derive(Debug)]
+pub struct ScreenExport {
+    pub screen: ReferenceScreen,
+    pub export: Export,
+    /// Settings that were approximated or characters that were skipped at this size.
+    pub warnings: Vec<String>,
+}
+
+/// Writes the font's files for its target beside `fnt_path`.
+///
+/// For Connect IQ, the font is also declared in a `fonts.xml` already in that folder, with
+/// `font_id` as its id when given. A `fonts.xml` is never created.
+pub fn export_font(
+    font: &BitmapFont,
+    characters: &str,
+    fnt_path: &Path,
+    font_id: Option<&str>,
+) -> Result<Export, ExportError> {
+    let stem = file_stem(fnt_path)?;
+    let folder = fnt_path.parent().unwrap_or(Path::new(""));
+    let mut written = Vec::new();
+
+    for file in font.files(&stem)? {
+        let path = folder.join(&file.name);
+        fs::write(&path, &file.contents).map_err(|source| ExportError::Write {
+            path: path.clone(),
+            source,
+        })?;
+        written.push(path);
+    }
+
+    if font.target != ExportTarget::ConnectIq {
+        return Ok(Export {
+            written,
+            fonts_xml: None,
+        });
+    }
+
+    let mut declaration = FontDeclaration::for_built_font(&format!("{stem}.fnt"), characters, font);
+
+    if let Some(id) = font_id {
+        declaration.id = id.to_owned();
+    }
+
+    let change = fonts_xml::update_in_folder(folder, &declaration).map_err(|source| {
+        ExportError::FontsXml {
+            path: folder.join(fonts_xml::FILE_NAME),
+            source,
+        }
+    })?;
+
+    Ok(Export {
+        written,
+        fonts_xml: change.map(|change| (change, declaration.id)),
+    })
+}
+
+/// Builds and writes the font for every screen size the project is exported for.
+///
+/// `fnt_path` is where the font for the reference screen goes, and each size goes into its
+/// own resource folder beside it, as [`path_for_screen`] places it.
+pub fn export_for_screens(
+    project: &Project,
+    fnt_path: &Path,
+    font_id: Option<&str>,
+) -> Result<Vec<ScreenExport>, ExportError> {
+    if project.export_screens.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    if reference_screen(project).is_none() {
+        return Err(ExportError::NoReferenceScreen);
+    }
+
+    project
+        .export_screens
+        .iter()
+        .map(|screen| {
+            let font = BitmapFontBuilder::new(&scale_for_screen(project, screen)).build()?;
+            let path = path_for_screen(fnt_path, screen);
+
+            if let Some(folder) = path.parent() {
+                fs::create_dir_all(folder).map_err(|source| ExportError::Write {
+                    path: folder.to_path_buf(),
+                    source,
+                })?;
+            }
+
+            Ok(ScreenExport {
+                screen: screen.clone(),
+                export: export_font(&font, &project.text, &path, font_id)?,
+                warnings: font.warnings,
+            })
+        })
+        .collect()
+}
+
+/// The resource folder for a screen's shape and size, like `resources-round-260x260`.
+pub fn resource_folder(screen: &ReferenceScreen) -> String {
+    format!(
+        "{RESOURCES}-{}-{}x{}",
+        ScreenShape::from_sdk(&screen.shape).resource_qualifier(),
+        screen.width,
+        screen.height
+    )
+}
+
+/// Where the font for `screen` goes, given where the font for the reference screen goes.
+///
+/// Inside a resource folder, such as `resources/fonts/time.fnt`, that folder is swapped for
+/// the screen's own, giving `resources-round-260x260/fonts/time.fnt`. Anywhere else the
+/// screen's folder is made beside the font, giving `resources-round-260x260/time.fnt`.
+pub fn path_for_screen(fnt_path: &Path, screen: &ReferenceScreen) -> PathBuf {
+    let folder = resource_folder(screen);
+    let components: Vec<Component> = fnt_path.components().collect();
+    let resources = components[..components.len().saturating_sub(1)]
+        .iter()
+        .rposition(|component| is_resource_folder(component.as_os_str()));
+
+    match resources {
+        Some(index) => components
+            .iter()
+            .enumerate()
+            .map(|(position, component)| {
+                if position == index {
+                    folder.as_str().as_ref()
+                } else {
+                    component.as_os_str()
+                }
+            })
+            .collect(),
+        None => {
+            let parent = fnt_path.parent().unwrap_or(Path::new(""));
+
+            parent
+                .join(&folder)
+                .join(fnt_path.file_name().unwrap_or_default())
+        }
+    }
+}
+
+fn is_resource_folder(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|name| {
+        name == RESOURCES
+            || name
+                .strip_prefix(RESOURCES)
+                .is_some_and(|qualifiers| qualifiers.starts_with('-'))
+    })
+}
+
+fn file_stem(fnt_path: &Path) -> Result<String, ExportError> {
+    fnt_path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .ok_or_else(|| ExportError::NoFileName(fnt_path.to_path_buf()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen(width: i32, height: i32, shape: &str) -> ReferenceScreen {
+        ReferenceScreen {
+            width,
+            height,
+            shape: shape.to_owned(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn names_folders_the_way_connect_iq_qualifies_them() {
+        assert_eq!(
+            resource_folder(&screen(260, 260, "round")),
+            "resources-round-260x260"
+        );
+        assert_eq!(
+            resource_folder(&screen(215, 180, "semi-round")),
+            "resources-semiround-215x180"
+        );
+        assert_eq!(
+            resource_folder(&screen(240, 400, "rectangle")),
+            "resources-rectangle-240x400"
+        );
+    }
+
+    #[test]
+    fn swaps_the_resource_folder_for_the_screens_own() {
+        let round = screen(260, 260, "round");
+
+        assert_eq!(
+            path_for_screen(Path::new("app/resources/fonts/time.fnt"), &round),
+            Path::new("app/resources-round-260x260/fonts/time.fnt")
+        );
+        assert_eq!(
+            path_for_screen(Path::new("app/resources-fr965/time.fnt"), &round),
+            Path::new("app/resources-round-260x260/time.fnt")
+        );
+    }
+
+    #[test]
+    fn makes_the_screens_folder_beside_fonts_outside_resources() {
+        let round = screen(260, 260, "round");
+
+        assert_eq!(
+            path_for_screen(Path::new("game/assets/time.fnt"), &round),
+            Path::new("game/assets/resources-round-260x260/time.fnt")
+        );
+        assert_eq!(
+            path_for_screen(Path::new("my-resources/time.fnt"), &round),
+            Path::new("my-resources/resources-round-260x260/time.fnt")
+        );
+    }
+
+    const SAMPLE: &[u8] = include_bytes!("../tests/fixtures/comic_relief_110_stroke.sbf");
+
+    fn sample_project() -> Project {
+        crate::sbf::decode(SAMPLE).unwrap()
+    }
+
+    #[test]
+    fn exports_font_and_page() {
+        let folder = tempfile::tempdir().unwrap();
+        let project = sample_project();
+        let font = BitmapFontBuilder::new(&project).build().unwrap();
+
+        let export =
+            export_font(&font, &project.text, &folder.path().join("time.fnt"), None).unwrap();
+
+        assert!(
+            fs::read_to_string(&export.written[0])
+                .unwrap()
+                .contains("file=\"time.png\"")
+        );
+        assert!(export.written[1].ends_with("time.png") && export.written[1].is_file());
+        assert!(export.fonts_xml.is_none());
+    }
+
+    #[test]
+    fn exports_playdate_fonts_without_touching_fonts_xml() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut project = sample_project();
+        ExportTarget::Playdate.set_on(&mut project);
+        let font = BitmapFontBuilder::new(&project).build().unwrap();
+        fs::write(
+            folder.path().join(fonts_xml::FILE_NAME),
+            "<fonts>\n</fonts>\n",
+        )
+        .unwrap();
+
+        let export =
+            export_font(&font, &project.text, &folder.path().join("time.fnt"), None).unwrap();
+        let names: Vec<String> = export
+            .written
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+
+        assert_eq!(names[0], "time.fnt");
+        assert!(names[1].starts_with("time-table-") && names[1].ends_with(".png"));
+        assert!(export.fonts_xml.is_none());
+        assert_eq!(
+            fs::read_to_string(folder.path().join(fonts_xml::FILE_NAME)).unwrap(),
+            "<fonts>\n</fonts>\n"
+        );
+    }
+
+    #[test]
+    fn declares_exported_font_in_existing_fonts_xml() {
+        let folder = tempfile::tempdir().unwrap();
+        let project = sample_project();
+        let font = BitmapFontBuilder::new(&project).build().unwrap();
+        fs::write(
+            folder.path().join(fonts_xml::FILE_NAME),
+            "<fonts>\n</fonts>\n",
+        )
+        .unwrap();
+
+        let export = export_font(
+            &font,
+            "0123456789:\u{f004}",
+            &folder.path().join("time.fnt"),
+            None,
+        )
+        .unwrap();
+        let xml = fs::read_to_string(folder.path().join(fonts_xml::FILE_NAME)).unwrap();
+
+        assert_eq!(export.fonts_xml, Some((Change::Added, "Time".to_owned())));
+        assert!(xml.contains(
+            r#"<font id="Time" filename="time.fnt" filter="0123456789:" antialias="true" />"#
+        ));
+    }
+
+    fn example_project() -> Project {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/heart_rate.sbf.toml");
+
+        crate::sbf::readable::read(&path).unwrap()
+    }
+
+    #[test]
+    fn exports_every_size_into_its_own_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let declared = folder.path().join("resources-round-260x260/fonts");
+        fs::create_dir_all(&declared).unwrap();
+        fs::write(
+            declared.join(fonts_xml::FILE_NAME),
+            r#"<resources><fonts><font id="HeartRate" filename="heart_rate.fnt" filter="0"/></fonts></resources>"#,
+        )
+        .unwrap();
+        let mut project = example_project();
+        project.export_screens = vec![screen(260, 260, "round"), screen(390, 390, "round")];
+
+        let exports = export_for_screens(
+            &project,
+            &folder.path().join("resources/fonts/heart_rate.fnt"),
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(exports.len(), 2);
+        assert!(declared.join("heart_rate.fnt").is_file());
+        assert!(
+            folder
+                .path()
+                .join("resources-round-390x390/fonts/heart_rate.fnt")
+                .is_file()
+        );
+        assert!(matches!(
+            exports[0].export.fonts_xml,
+            Some((Change::Updated, _))
+        ));
+        assert!(exports[1].export.fonts_xml.is_none());
+        assert!(
+            !folder
+                .path()
+                .join("resources-round-390x390/fonts")
+                .join(fonts_xml::FILE_NAME)
+                .exists()
+        );
+    }
+
+    #[test]
+    fn other_sizes_need_a_reference_screen() {
+        let mut project = example_project();
+        project
+            .style
+            .as_mut()
+            .unwrap()
+            .font
+            .as_mut()
+            .unwrap()
+            .reference_screen = None;
+        project.export_screens = vec![screen(260, 260, "round")];
+
+        assert!(matches!(
+            export_for_screens(&project, Path::new("heart_rate.fnt"), None),
+            Err(ExportError::NoReferenceScreen)
+        ));
+    }
+}
