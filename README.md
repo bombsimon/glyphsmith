@@ -1,6 +1,8 @@
 <!-- markdownlint-disable MD033 MD041 -->
 <div align="center">
 
+<img src="crates/glyphsmith/assets/icon@2x.png" alt="" width="112">
+
 # Glyphsmith
 
 **Pixel-perfect bitmap fonts for watches, handhelds and games.**
@@ -45,6 +47,32 @@ Pick the target in the studio's font panel or with `--target connect-iq`,
 it too: the Playdate to Playdate, a watch to Connect IQ and a custom size to
 BMFont. The target is saved with the project, so opening a project keeps it.
 
+## Installing
+
+Download the app from the [releases] page:
+
+| System                | Download                                             |
+| --------------------- | ---------------------------------------------------- |
+| macOS (Apple silicon) | `.dmg`, then drag Glyphsmith to Applications         |
+| Windows               | `-setup.exe`                                         |
+| Linux                 | `.deb`, or the `.AppImage` to run without installing |
+
+The app comes with the `gsmith` command line tool. Choose **Install Command
+Line Tool…** in the Glyphsmith menu on macOS or the File menu elsewhere to put
+it on your PATH:
+
+- macOS links it from `/usr/local/bin`, asking for an administrator password
+  when needed.
+- Windows adds the app's folder to your PATH.
+- Linux links it from `~/.local/bin`. The `.deb` already installs it in
+  `/usr/bin`.
+
+The releases also have `gsmith` on its own, for build servers.
+
+The app isn't signed yet. On macOS, open it the first time from System
+Settings › Privacy & Security, and on Windows choose **More info** › **Run
+anyway** in SmartScreen.
+
 ## Building
 
 You need a [Rust toolchain].
@@ -53,7 +81,15 @@ You need a [Rust toolchain].
 cargo build --release
 ```
 
-This builds `target/release/glyphsmith` and `target/release/gsmith`.
+This builds `target/release/glyphsmith` and `target/release/gsmith`. To build
+the installers for your system as well, install [cargo-packager] and run:
+
+```sh
+cargo packager --release --package glyphsmith
+```
+
+They end up in `target/packages`. Pushing a tag like `v0.2.0` builds them for
+every system and drafts a GitHub release with them.
 
 ## Studio
 
@@ -220,6 +256,7 @@ The Playdate frame in `crates/glyphsmith/assets/playdate.png` is a screenshot
 of Panic's Playdate Simulator. It's Panic's artwork, used without permission,
 and will be removed if they ask.
 
+[cargo-packager]: https://docs.crabnebula.dev/packager/
 [ci]: https://github.com/bombsimon/glyphsmith/actions/workflows/ci.yml
 [ci-badge]: https://github.com/bombsimon/glyphsmith/actions/workflows/ci.yml/badge.svg
 [license-badge]: https://img.shields.io/badge/license-MIT-blue.svg
@@ -229,6 +266,7 @@ and will be removed if they ask.
 [MIT]: LICENSE
 [Rust toolchain]: https://rustup.rs/
 [SIL Open Font License]: https://openfontlicense.org/
+[releases]: https://github.com/bombsimon/glyphsmith/releases
 [screenshot]: docs/assets/studio.png
 [snowb-bmf]: https://snowb.org/
 [snowb-bmf repository]: https://github.com/SilenceLeo/snowb-bmf

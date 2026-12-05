@@ -1,0 +1,98 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  # Builds the packages without releasing them, to try changes to packaging.
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PACKAGER_VERSION: 0.11.8
+
+jobs:
+  package:
+    name: Package (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+            formats: dmg
+            target: aarch64-apple-darwin
+          - name: Windows
+            os: windows-latest
+            formats: nsis
+            target: x86_64-pc-windows-msvc
+          # The oldest supported runner, since packages only run on systems at least as new as
+          # the glibc they were built against.
+          - name: Linux
+            os: ubuntu-22.04
+            formats: deb,appimage
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GUI build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libxkbcommon-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-packager@${{ env.CARGO_PACKAGER_VERSION }}
+      - name: Build packages
+        # The AppImage tools are AppImages themselves, and runners have no FUSE to mount them.
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: cargo packager --release --package glyphsmith --formats ${{ matrix.formats }}
+      - name: Archive the command line tool
+        shell: bash
+        run: |
+          name="gsmith-${{ github.ref_name }}-${{ matrix.target }}"
+          name="${name//\//-}"
+          cd target/release
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z a "../packages/$name.zip" gsmith.exe
+          else
+            tar -czf "../packages/$name.tar.gz" gsmith
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.target }}
+          if-no-files-found: error
+          path: |
+            target/packages/*.dmg
+            target/packages/*-setup.exe
+            target/packages/*.deb
+            target/packages/*.AppImage
+            target/packages/*.tar.gz
+            target/packages/*.zip
+
+  release:
+    name: Draft release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          path: packages
+          merge-multiple: true
+      # A draft, so the notes and files can be checked before anyone sees them.
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "${{ github.ref_name }}" packages/*
+          --repo "${{ github.repository }}"
+          --draft
+          --generate-notes
+          --title "Glyphsmith ${{ github.ref_name }}"

@@ -32,3 +32,29 @@ winreg = "0.56.0"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+# Installers and app bundles, built with `cargo packager --release`.
+# See https://docs.crabnebula.dev/packager/
+[package.metadata.packager]
+product-name = "Glyphsmith"
+identifier = "io.github.bombsimon.glyphsmith"
+description = "Pixel-perfect bitmap fonts for watches, handhelds and games"
+homepage = "https://github.com/bombsimon/glyphsmith"
+category = "GraphicsAndDesign"
+icons = ["assets/icon.png", "assets/icon@2x.png", "assets/icon.ico"]
+out-dir = "../../target/packages"
+binaries-dir = "../../target/release"
+before-packaging-command = "cargo build --release --package glyphsmith --package glyphsmith-cli"
+binaries = [
+  { path = "glyphsmith", main = true },
+  # Installed next to the app, where Install Command Line Tool expects it.
+  { path = "gsmith" },
+]
+formats = ["app", "dmg", "nsis", "deb", "appimage"]
+
+[package.metadata.packager.macos]
+minimum-system-version = "11.0"
+
+[package.metadata.packager.nsis]
+# A per-user install needs no administrator rights, like the PATH it adds to.
+installer-mode = "currentUser"
