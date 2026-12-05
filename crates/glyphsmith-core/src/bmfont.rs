@@ -36,6 +36,30 @@ pub enum BuildError {
     Png(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
+/// Makes the line exactly as tall as the exported characters, returning whether it changed.
+///
+/// Every glyph moves up to the top of the line and the line ends at the lowest ink, so text
+/// centred on the watch looks centred. The font is measured at the project's own size.
+pub fn fit_line_to_characters(project: &mut Project) -> Result<bool, BuildError> {
+    let font = BitmapFontBuilder::new(project).build()?;
+
+    let Some((top, bottom)) = font.ink_extent() else {
+        return Ok(false);
+    };
+
+    if top == 0 && bottom == font.line_height {
+        return Ok(false);
+    }
+
+    project
+        .global_adjust_metric
+        .get_or_insert_default()
+        .y_offset -= top;
+    project.font_mut().line_height = (bottom - top) as f32 / font.size as f32;
+
+    Ok(true)
+}
+
 /// Encodes a page as PNG, for the targets that write one.
 pub(crate) fn encode_png(pixmap: &Pixmap) -> Result<Vec<u8>, BuildError> {
     pixmap
@@ -140,6 +164,23 @@ impl BitmapFont {
 
     pub fn text_height(&self, text: &str) -> i32 {
         text.lines().count().max(1) as i32 * self.line_height
+    }
+
+    /// How far below the top of the line the highest and lowest inked pixels are.
+    pub fn ink_extent(&self) -> Option<(i32, i32)> {
+        let inked = self
+            .glyphs
+            .iter()
+            .filter(|glyph| glyph.width > 0 && glyph.height > 0);
+        let top = inked
+            .clone()
+            .map(|glyph| glyph.y_offset + self.padding)
+            .min()?;
+        let bottom = inked
+            .map(|glyph| glyph.y_offset + glyph.height as i32 - self.padding)
+            .max()?;
+
+        Some((top, bottom))
     }
 
     /// The font's files for its target, named after `file_stem`. The `.fnt` comes first.
@@ -346,7 +387,9 @@ impl<'a> BitmapFontBuilder<'a> {
             padding: padding as i32,
             spacing: layout.spacing,
             line_height,
-            base: (metrics.ascender.round() as i32).clamp(0, line_height.max(0)),
+            // Moving every glyph moves the baseline with them.
+            base: (metrics.ascender.round() as i32 + global_adjust.y_offset)
+                .clamp(0, line_height.max(0)),
             page: Self::page(&entries, padding, atlas.width, atlas.height, target),
             glyphs,
             warnings,
@@ -549,6 +592,33 @@ mod tests {
         );
         assert_eq!(char_lines(&fnt).len(), 12);
         assert_eq!(font.warnings.len(), 1, "{:?}", font.warnings);
+    }
+
+    #[test]
+    fn fits_the_line_to_the_tallest_and_lowest_exported_character() {
+        let mut project = sample_project();
+        project.text = "0123(".to_owned();
+        project.fill_glyph_entries();
+        let without_bracket = {
+            let mut digits = project.clone();
+            digits.text = "0123".to_owned();
+            fit_line_to_characters(&mut digits).unwrap();
+
+            BitmapFontBuilder::new(&digits).build().unwrap()
+        };
+
+        assert!(fit_line_to_characters(&mut project).unwrap());
+        assert!(!fit_line_to_characters(&mut project).unwrap());
+
+        let font = BitmapFontBuilder::new(&project).build().unwrap();
+
+        assert_eq!(font.ink_extent(), Some((0, font.line_height)));
+        assert_eq!(
+            without_bracket.ink_extent(),
+            Some((0, without_bracket.line_height))
+        );
+        assert!(font.line_height > without_bracket.line_height);
+        assert!(font.base < font.line_height);
     }
 
     #[test]

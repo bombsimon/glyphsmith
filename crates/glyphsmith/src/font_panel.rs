@@ -6,7 +6,7 @@ use std::fs;
 use eframe::egui::{
     self, Align, ComboBox, DragValue, Layout, PopupCloseBehavior, ScrollArea, Slider, Ui,
 };
-use glyphsmith_core::bmfont::SOLID_FILL;
+use glyphsmith_core::bmfont::{SOLID_FILL, fit_line_to_characters};
 use glyphsmith_core::device::{ScreenShape, ScreenSize};
 use glyphsmith_core::font_file::extract_face;
 use glyphsmith_core::sbf::{Fill, Font, FontResource, Project, ReferenceScreen};
@@ -71,7 +71,7 @@ impl FontPanel {
             changed |= self.font_files(ui, project, font_names);
         });
         theme::section(ui, "Size", |ui| {
-            changed |= Self::size(ui, project, screen, design_screen_installed);
+            changed |= self.size(ui, project, screen, design_screen_installed);
         });
         theme::section(ui, "Included Characters", |ui| {
             changed |= Self::characters(ui, project);
@@ -87,6 +87,7 @@ impl FontPanel {
     }
 
     fn size(
+        &mut self,
         ui: &mut Ui,
         project: &mut Project,
         screen: Option<&ReferenceScreen>,
@@ -108,6 +109,8 @@ impl FontPanel {
                 .on_hover_text("A multiple of the font size")
                 .changed();
         });
+        changed |= self.fit_line_button(ui, project);
+        let font = project.font_mut();
         theme::property_row(ui, "Sharpness", |ui| {
             changed |= ui
                 .add(Slider::new(&mut font.sharp, 0..=100))
@@ -116,6 +119,31 @@ impl FontPanel {
         });
 
         changed
+    }
+
+    /// Trims the line to the exported characters, so centred text looks centred on the watch.
+    fn fit_line_button(&mut self, ui: &mut Ui, project: &mut Project) -> bool {
+        let clicked = theme::property_row(ui, "", |ui| {
+            ui.button("Fit Line to Characters")
+                .on_hover_text(
+                    "Remove the space above and below the included characters, so text \
+                     centred on the watch looks centred. Press again after adding characters.",
+                )
+                .clicked()
+        });
+
+        if !clicked {
+            return false;
+        }
+
+        match fit_line_to_characters(project) {
+            Ok(changed) => changed,
+            Err(error) => {
+                self.error = Some(format!("could not fit the line: {error}"));
+
+                false
+            }
+        }
     }
 
     fn characters(ui: &mut Ui, project: &mut Project) -> bool {
