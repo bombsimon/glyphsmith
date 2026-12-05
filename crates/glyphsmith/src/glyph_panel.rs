@@ -8,6 +8,8 @@ use crate::atlas::{BuiltFont, GLYPH_TILE_SIZE};
 use crate::theme;
 
 const DEFAULT_SOURCE_SCALE: f32 = 1.0;
+/// Quarter turns clockwise, the only ones that keep pixel edges straight.
+const ROTATIONS: [(i32, &str); 4] = [(0, "0°"), (90, "90°"), (180, "180°"), (270, "270°")];
 
 pub struct GlyphPanel {
     pub selected: Option<char>,
@@ -161,6 +163,7 @@ impl GlyphPanel {
                 font_index: font_names.len().saturating_sub(1) as i32,
                 letter: letter.to_string(),
                 scale: DEFAULT_SOURCE_SCALE,
+                ..Default::default()
             });
             self.source_text_glyph = None;
             changed = true;
@@ -226,6 +229,21 @@ impl GlyphPanel {
                 source.scale = scale;
                 changed = true;
             }
+        });
+
+        theme::property_row(ui, "Mirror", |ui| {
+            changed |= ui
+                .toggle_value(&mut source.flip_horizontal, "Left–Right")
+                .on_hover_text("Mirror the glyph left to right")
+                .changed();
+            changed |= ui
+                .toggle_value(&mut source.flip_vertical, "Top–Bottom")
+                .on_hover_text("Mirror the glyph top to bottom")
+                .changed();
+        });
+
+        theme::property_row(ui, "Rotate", |ui| {
+            changed |= theme::segmented(ui, &mut source.rotation, &ROTATIONS);
         });
 
         changed

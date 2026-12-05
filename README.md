@@ -201,13 +201,15 @@ text = "0123456789-#"
 font_index = 1          # fa-solid-900.ttf
 letter = "U+F004"       # the heart
 scale = 0.85            # relative to the font size
+flip_horizontal = true  # mirror it, also flip_vertical
+rotation = 90           # clockwise, in quarter turns
 
 [project.glyphs."#".adjust_metric]
 y_offset = -1
 ```
 
 The studio does the same from the glyph panel with **Draw from another
-font**.
+font**, where the icon can also be mirrored and turned.
 
 ## Garmin Connect IQ
 

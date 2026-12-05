@@ -616,6 +616,7 @@ mod tests {
             font_index: 0,
             letter: "0".to_owned(),
             scale: 0.5,
+            ..Default::default()
         });
 
         let (font, fnt, _) = build(&project);

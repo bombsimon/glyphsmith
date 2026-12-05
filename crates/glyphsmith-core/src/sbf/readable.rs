@@ -273,6 +273,8 @@ mod tests {
             font_index: 1,
             letter: "\u{f004}".to_owned(),
             scale: 0.85,
+            rotation: 270,
+            ..Default::default()
         });
         project.export_screens = vec![ReferenceScreen::of_size(260, 260)];
         project.preview_texts = vec![PreviewText {

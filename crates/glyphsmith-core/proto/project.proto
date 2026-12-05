@@ -110,6 +110,15 @@ message GlyphSource {
 
   // Size relative to the font size, where 0 means 1.
   float scale = 3;
+
+  // Mirrors the glyph left to right, before it is turned.
+  bool flipHorizontal = 4;
+
+  // Mirrors the glyph top to bottom, before it is turned.
+  bool flipVertical = 5;
+
+  // Turns the glyph clockwise around its centre, in degrees: 0, 90, 180 or 270.
+  int32 rotation = 6;
 }
 
 message GlyphFont {

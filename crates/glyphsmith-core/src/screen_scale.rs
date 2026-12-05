@@ -182,6 +182,7 @@ mod tests {
             font_index: 0,
             letter: "8".to_owned(),
             scale: 0.85,
+            ..Default::default()
         });
 
         let scaled = scale_for_screen(&project, &round_watch(416));

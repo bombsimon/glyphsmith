@@ -364,6 +364,8 @@ mod tests {
             font_index: 1,
             letter: "\u{f54b}".to_owned(),
             scale: 0.8,
+            flip_horizontal: true,
+            ..Default::default()
         });
 
         assert_eq!(decode(&encode(&project)).unwrap(), project);

@@ -277,8 +277,18 @@ impl<'a> GlyphRenderer<'a> {
             }
         };
         let scale = self.style.size * glyph_scale / face.units_per_em() as f32;
-        let advance = face.glyph_hor_advance(glyph_id).unwrap_or(0) as f32 * scale;
+        let mut advance = face.glyph_hor_advance(glyph_id).unwrap_or(0) as f32 * scale;
         let mut collector = PathCollector::new(scale, self.baseline, self.style.sharpness);
+
+        if let Some(source) = source
+            && let Some(bounds) = face.glyph_bounding_box(glyph_id)
+        {
+            let turn = OutlineTurn::new(source, bounds);
+            // A glyph on its side is as wide as it was tall, keeping its side bearings.
+            advance += turn.extra_width() * scale;
+            collector.turn = turn;
+        }
+
         face.outline_glyph(glyph_id, &mut collector);
 
         match collector.builder.finish() {
@@ -464,12 +474,73 @@ impl<'a> GlyphRenderer<'a> {
     }
 }
 
+/// Mirroring and turning a glyph around the centre of its outline, in font units with y up.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct OutlineTurn {
+    center_x: f32,
+    center_y: f32,
+    width: f32,
+    height: f32,
+    flip_horizontal: bool,
+    flip_vertical: bool,
+    /// Clockwise quarter turns, 0 to 3.
+    quarter_turns: u8,
+}
+
+impl OutlineTurn {
+    fn new(source: &GlyphSource, bounds: ttf_parser::Rect) -> Self {
+        Self {
+            center_x: (bounds.x_min as f32 + bounds.x_max as f32) / 2.0,
+            center_y: (bounds.y_min as f32 + bounds.y_max as f32) / 2.0,
+            width: bounds.width() as f32,
+            height: bounds.height() as f32,
+            flip_horizontal: source.flip_horizontal,
+            flip_vertical: source.flip_vertical,
+            // Rounded to quarter turns, since only those keep pixel edges straight.
+            quarter_turns: ((source.rotation as f32 / 90.0).round() as i32).rem_euclid(4) as u8,
+        }
+    }
+
+    /// How much wider the glyph gets, in font units.
+    fn extra_width(&self) -> f32 {
+        if self.quarter_turns % 2 == 1 {
+            self.height - self.width
+        } else {
+            0.0
+        }
+    }
+
+    fn apply(&self, x: f32, y: f32) -> (f32, f32) {
+        let mut dx = x - self.center_x;
+        let mut dy = y - self.center_y;
+
+        if self.flip_horizontal {
+            dx = -dx;
+        }
+
+        if self.flip_vertical {
+            dy = -dy;
+        }
+
+        for _ in 0..self.quarter_turns {
+            // Clockwise with y up.
+            (dx, dy) = (dy, -dx);
+        }
+
+        // Centred in the new width, so the left side bearing stays put.
+        let center_x = self.center_x + self.extra_width() / 2.0;
+
+        (center_x + dx, self.center_y + dy)
+    }
+}
+
 /// Collects a glyph outline in pixels, y down from the top of the line.
 struct PathCollector {
     builder: PathBuilder,
     scale: f32,
     baseline: f32,
     snap_strength: f32,
+    turn: OutlineTurn,
 }
 
 impl PathCollector {
@@ -479,6 +550,7 @@ impl PathCollector {
             scale,
             baseline,
             snap_strength: sharpness / 100.0,
+            turn: OutlineTurn::default(),
         }
     }
 
@@ -488,6 +560,12 @@ impl PathCollector {
     }
 
     fn point(&self, x: f32, y: f32) -> (f32, f32) {
+        let (x, y) = if self.turn == OutlineTurn::default() {
+            (x, y)
+        } else {
+            self.turn.apply(x, y)
+        };
+
         (
             self.snap(x * self.scale),
             self.snap(self.baseline - y * self.scale),
@@ -578,6 +656,7 @@ mod tests {
             font_index,
             letter: letter.to_owned(),
             scale,
+            ..Default::default()
         }
     }
 
@@ -616,6 +695,51 @@ mod tests {
         assert_eq!(patched.advance, seven.advance);
         assert!((halved.height as f32 - seven.height as f32 / 2.0).abs() <= 2.0);
         assert!((halved.advance - seven.advance / 2.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn mirrors_and_turns_source_glyphs() {
+        let seven = render(plain_style(), '7', None);
+        let flipped = render(
+            plain_style(),
+            '#',
+            Some(&GlyphSource {
+                flip_horizontal: true,
+                flip_vertical: true,
+                ..source(0, "7", 1.0)
+            }),
+        );
+        let half_turn = render(
+            plain_style(),
+            '#',
+            Some(&GlyphSource {
+                rotation: 180,
+                ..source(0, "7", 1.0)
+            }),
+        );
+        let quarter_turn = render(
+            plain_style(),
+            '#',
+            Some(&GlyphSource {
+                rotation: 90,
+                ..source(0, "7", 1.0)
+            }),
+        );
+        // A 7's bar is at the top, so after a half turn most ink is at the bottom.
+        let top_heavy = |glyph: &RenderedGlyph| {
+            let half = (glyph.width * (glyph.height / 2)) as usize;
+            let ink = |pixels: &[u8]| pixels.iter().map(|&value| u32::from(value)).sum::<u32>();
+
+            ink(&glyph.coverage[..half]) > ink(&glyph.coverage[glyph.coverage.len() - half..])
+        };
+
+        // Mirroring both ways is a half turn.
+        assert_eq!(flipped.coverage, half_turn.coverage);
+        assert!(top_heavy(&seven) && !top_heavy(&half_turn));
+        assert!(half_turn.width.abs_diff(seven.width) <= 1);
+        assert!(quarter_turn.width.abs_diff(seven.height) <= 1);
+        assert!(quarter_turn.height.abs_diff(seven.width) <= 1);
+        assert!(quarter_turn.advance > seven.advance);
     }
 
     #[test]
