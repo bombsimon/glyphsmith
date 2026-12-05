@@ -2,7 +2,9 @@
 # Build it with `gsmith build examples/time.sbf.toml --screen 260`.
 
 version = "1.3.0"
-font_files = ["fonts/ComicRelief-Regular.ttf"]
+
+[[fonts]]
+file = "fonts/ComicRelief-Regular.ttf"
 
 [project]
 name = "Time"

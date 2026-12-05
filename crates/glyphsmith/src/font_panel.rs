@@ -25,7 +25,7 @@ const STROKE_MODES: [(i32, &str); 3] = [(0, "Outside"), (1, "Center"), (2, "Insi
 const LIST_ROW_HEIGHT: f32 = 24.0;
 
 enum FontAction {
-    Add(Vec<u8>),
+    Add(FontResource),
     MakeMain(usize),
     Remove(usize),
 }
@@ -468,7 +468,10 @@ impl FontPanel {
         ui.horizontal(|ui| {
             if let Some(face) = self.picker.button(ui) {
                 match face.read() {
-                    Ok(font) => action = Some(FontAction::Add(font)),
+                    Ok(font) => {
+                        let resource = FontResource::installed(font, &face.post_script_name);
+                        action = Some(FontAction::Add(resource));
+                    }
                     Err(error) => {
                         self.error =
                             Some(format!("could not read {}: {error}", face.display_name()));
@@ -490,7 +493,9 @@ impl FontPanel {
                         // The renderer uses a collection's first face, so that's the one kept.
                         extract_face(data, 0).map_err(|error| error.to_string())
                     }) {
-                    Ok(font) => action = Some(FontAction::Add(font)),
+                    Ok(font) => {
+                        action = Some(FontAction::Add(FontResource::from_file(font, &path)))
+                    }
                     Err(error) => {
                         self.error = Some(format!("could not read {}: {error}", path.display()));
                     }
@@ -507,10 +512,7 @@ impl FontPanel {
         }
 
         match action {
-            Some(FontAction::Add(font)) => project
-                .font_mut()
-                .fonts
-                .push(FontResource { font: font.into() }),
+            Some(FontAction::Add(font)) => project.font_mut().fonts.push(font),
             Some(FontAction::MakeMain(index)) => project.move_font_to_front(index),
             Some(FontAction::Remove(index)) => project.remove_font(index),
             None => return false,

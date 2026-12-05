@@ -11,12 +11,12 @@ const GLYPH_COLOR: &str = "#ffffff";
 /// Creates a project rendering `text` in the first font, with the others as fallbacks.
 pub fn new_project(
     name: &str,
-    fonts: Vec<Vec<u8>>,
+    fonts: Vec<FontResource>,
     size: i32,
     text: &str,
 ) -> Result<Project, ttf_parser::FaceParsingError> {
     let line_height = match fonts.first() {
-        Some(main_font) => VerticalMetrics::of(&Face::parse(main_font, 0)?, size as f32)
+        Some(main_font) => VerticalMetrics::of(&Face::parse(&main_font.font, 0)?, size as f32)
             .line_height_ratio(size as f32),
         None => 1.0,
     };
@@ -26,10 +26,7 @@ pub fn new_project(
         text: text.to_owned(),
         style: Some(Style {
             font: Some(Font {
-                fonts: fonts
-                    .into_iter()
-                    .map(|font| FontResource { font: font.into() })
-                    .collect(),
+                fonts,
                 size,
                 line_height,
                 ..Default::default()
@@ -62,8 +59,16 @@ mod tests {
 
     #[test]
     fn new_project_builds_and_round_trips() {
-        let project =
-            new_project("time", vec![sample_font().to_vec()], 110, "0123456789:").unwrap();
+        let project = new_project(
+            "time",
+            vec![FontResource {
+                font: sample_font(),
+                source: None,
+            }],
+            110,
+            "0123456789:",
+        )
+        .unwrap();
         let built = BitmapFontBuilder::new(&project).build().unwrap();
 
         assert!(built.warnings.is_empty(), "{:?}", built.warnings);

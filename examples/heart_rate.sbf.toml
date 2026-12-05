@@ -2,10 +2,12 @@
 # Build it with `gsmith build examples/heart_rate.sbf.toml --screen 416`.
 
 version = "1.3.0"
-font_files = [
-    "fonts/ComicRelief-Regular.ttf",
-    "fonts/FontAwesome7Free-Solid-900.otf",
-]
+
+[[fonts]]
+file = "fonts/ComicRelief-Regular.ttf"
+
+[[fonts]]
+file = "fonts/FontAwesome7Free-Solid-900.otf"
 
 [project]
 name = "Heart rate"

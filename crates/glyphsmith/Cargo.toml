@@ -13,7 +13,6 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
-bytes.workspace = true
 glyphsmith-core.workspace = true
 eframe = { version = "0.38.0", features = ["persistence"] }
 rfd = "0.18.0"

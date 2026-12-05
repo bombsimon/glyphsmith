@@ -5,9 +5,10 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use fontdb::{Database, Source, Style};
+use fontdb::{Database, Family, Query, Source, Style};
 
 use crate::font_file::extract_face;
+use crate::sbf::FontResource;
 
 /// One face of an installed font file, such as Helvetica Bold.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +45,42 @@ pub fn system_fonts() -> &'static Database {
 
         database
     })
+}
+
+/// The installed face with this PostScript name, as a standalone font file.
+pub fn read_installed(post_script_name: &str) -> Option<Vec<u8>> {
+    let database = system_fonts();
+    let id = database
+        .faces()
+        .find(|face| face.post_script_name == post_script_name)?
+        .id;
+
+    database
+        .with_face_data(id, |data, index| extract_face(data.to_vec(), index).ok())
+        .flatten()
+}
+
+/// A plain installed sans-serif, standing in for fonts that couldn't be loaded.
+pub fn fallback_font() -> Option<&'static FontResource> {
+    static FALLBACK: OnceLock<Option<FontResource>> = OnceLock::new();
+
+    FALLBACK
+        .get_or_init(|| {
+            let database = system_fonts();
+            let id = database
+                .query(&Query {
+                    families: &[Family::SansSerif],
+                    ..Default::default()
+                })
+                .or_else(|| database.faces().next().map(|face| face.id))?;
+            let name = database.face(id)?.post_script_name.clone();
+            let font = database
+                .with_face_data(id, |data, index| extract_face(data.to_vec(), index).ok())
+                .flatten()?;
+
+            Some(FontResource::installed(font, &name))
+        })
+        .as_ref()
 }
 
 /// Every installed face, sorted by family and then from light to heavy.

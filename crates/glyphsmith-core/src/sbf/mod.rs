@@ -8,6 +8,7 @@ pub mod readable;
 mod wire;
 
 use std::fmt;
+use std::path::Path;
 
 use prost::Message;
 use thiserror::Error;
@@ -80,6 +81,53 @@ pub enum SbfError {
 
 /// snowb always gives a project a space glyph, whatever its text.
 const ALWAYS_PRESENT_GLYPH: char = ' ';
+
+impl FontResource {
+    pub fn from_file(font: Vec<u8>, path: &Path) -> Self {
+        Self {
+            font: font.into(),
+            source: Some(FontSource {
+                path: path.to_string_lossy().into_owned(),
+                ..Default::default()
+            }),
+        }
+    }
+
+    pub fn installed(font: Vec<u8>, post_script_name: &str) -> Self {
+        Self {
+            font: font.into(),
+            source: Some(FontSource {
+                installed_name: post_script_name.to_owned(),
+                ..Default::default()
+            }),
+        }
+    }
+
+    /// Whether the font couldn't be loaded, leaving only where it should come from.
+    pub fn is_missing(&self) -> bool {
+        self.font.is_empty()
+    }
+
+    /// The font's own name, or where it should come from when it's missing.
+    pub fn name(&self) -> String {
+        if !self.is_missing() {
+            return crate::render::font_file_name(&self.font);
+        }
+
+        let source = self.source.as_ref();
+
+        source
+            .map(|source| source.installed_name.as_str())
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                source
+                    .and_then(|source| Path::new(&source.path).file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| "Unknown font".to_owned())
+    }
+}
 
 impl Project {
     /// Gives every character a complete glyph entry, as snowb writes them.
@@ -313,6 +361,7 @@ mod tests {
         project.font_mut().fonts = (0..font_count)
             .map(|marker| FontResource {
                 font: vec![marker].into(),
+                source: None,
             })
             .collect();
         project.glyph_mut('#').source = Some(GlyphSource {

@@ -117,7 +117,16 @@ impl BuildArguments {
         let fonts = self
             .font_files
             .iter()
-            .map(|path| fs::read(path).with_context(|| format!("reading {}", path.display())))
+            .map(|path| {
+                let read = || -> std::io::Result<sbf::FontResource> {
+                    // Saved projects refer to the font, which only works from anywhere by its full path.
+                    let path = fs::canonicalize(path)?;
+
+                    Ok(sbf::FontResource::from_file(fs::read(&path)?, &path))
+                };
+
+                read().with_context(|| format!("reading {}", path.display()))
+            })
             .collect::<Result<Vec<_>>>()?;
         let text = self.chars.as_ref().or(self.text.as_ref());
 
@@ -136,10 +145,7 @@ impl BuildArguments {
         let font = project.font_mut();
 
         if !fonts.is_empty() {
-            font.fonts = fonts
-                .into_iter()
-                .map(|font| sbf::FontResource { font: font.into() })
-                .collect();
+            font.fonts = fonts;
         }
 
         if let Some(size) = self.font_size {

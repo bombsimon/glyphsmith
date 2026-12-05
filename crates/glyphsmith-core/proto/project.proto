@@ -57,6 +57,18 @@ message Fill {
 
 message FontResource {
   bytes font = 1;
+
+  // Where the font comes from, so the readable form can refer to it instead of copying it.
+  FontSource source = 1000;
+}
+
+// A font file or an installed font. Only one of the two is set.
+message FontSource {
+  // A font file, relative to the project file when it's in the same folder or below.
+  string path = 1;
+
+  // An installed font's PostScript name, such as "Roboto-Bold", which names a single face.
+  string installedName = 2;
 }
 
 message Font {

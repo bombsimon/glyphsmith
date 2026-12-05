@@ -57,34 +57,58 @@ fn folder_of(path: &Path) -> &Path {
     path.parent().unwrap_or(Path::new(""))
 }
 
+/// Every file path a project holds: its font files and background image.
+fn paths_mut(project: &mut Project) -> impl Iterator<Item = &mut String> {
+    let font_paths = project
+        .style
+        .as_mut()
+        .and_then(|style| style.font.as_mut())
+        .into_iter()
+        .flat_map(|font| &mut font.fonts)
+        .filter_map(|resource| resource.source.as_mut())
+        .map(|source| &mut source.path);
+    let background = project
+        .preview_background
+        .as_mut()
+        .map(|background| &mut background.image_path);
+
+    font_paths.chain(background).filter(|path| !path.is_empty())
+}
+
 fn resolve_paths(project: &mut Project, folder: &Path) {
-    if let Some(background) = project.preview_background.as_mut()
-        && !background.image_path.is_empty()
-    {
-        background.image_path = folder
-            .join(&background.image_path)
-            .to_string_lossy()
-            .into_owned();
+    for path in paths_mut(project) {
+        *path = folder.join(&*path).to_string_lossy().into_owned();
     }
 }
 
 /// The project with paths inside `folder` made relative, copied only when one is.
 fn relative_paths<'a>(project: &'a Project, folder: &Path) -> Cow<'a, Project> {
-    let relative = project
-        .preview_background
-        .as_ref()
-        .filter(|_| !folder.as_os_str().is_empty())
-        .and_then(|background| Path::new(&background.image_path).strip_prefix(folder).ok())
-        .map(|path| path.to_string_lossy().into_owned());
-
-    let Some(relative) = relative else {
-        return Cow::Borrowed(project);
+    let relative_to_folder = |path: &str| {
+        Path::new(path)
+            .strip_prefix(folder)
+            .ok()
+            .map(|relative| relative.to_string_lossy().into_owned())
     };
 
-    let mut copy = project.clone();
-    copy.preview_background.get_or_insert_default().image_path = relative;
+    if folder.as_os_str().is_empty() {
+        return Cow::Borrowed(project);
+    }
 
-    Cow::Owned(copy)
+    let mut copy = project.clone();
+    let mut changed = false;
+
+    for path in paths_mut(&mut copy) {
+        if let Some(relative) = relative_to_folder(path) {
+            *path = relative;
+            changed = true;
+        }
+    }
+
+    if changed {
+        Cow::Owned(copy)
+    } else {
+        Cow::Borrowed(project)
+    }
 }
 
 /// The file name without any of `extensions`, so `comic.sbf.toml` becomes `comic`.
@@ -109,16 +133,23 @@ pub fn project_stem(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sbf::PreviewBackground;
-    use crate::test_support::sample_project;
+    use crate::sbf::{FontResource, PreviewBackground};
+    use crate::test_support::{sample_font, sample_project};
 
     #[test]
-    fn keeps_background_images_beside_the_project_relative_to_it() {
+    fn keeps_files_beside_the_project_relative_to_it() {
         let folder = tempfile::tempdir().unwrap();
-        let image = folder.path().join("art/face.png");
+        let font = folder.path().join("fonts/Comic.ttf");
+        fs::create_dir(folder.path().join("fonts")).unwrap();
+        fs::write(&font, sample_font()).unwrap();
         let mut project = sample_project();
+        project.font_mut().fonts = vec![FontResource::from_file(sample_font().to_vec(), &font)];
         project.preview_background = Some(PreviewBackground {
-            image_path: image.to_string_lossy().into_owned(),
+            image_path: folder
+                .path()
+                .join("art/face.png")
+                .to_string_lossy()
+                .into_owned(),
             ..Default::default()
         });
 
@@ -132,8 +163,18 @@ mod tests {
             };
 
             assert_eq!(
-                Path::new(&stored.preview_background.unwrap().image_path),
+                Path::new(&stored.preview_background.as_ref().unwrap().image_path),
                 Path::new("art/face.png")
+            );
+            assert_eq!(
+                Path::new(
+                    &stored.font().unwrap().fonts[0]
+                        .source
+                        .as_ref()
+                        .unwrap()
+                        .path
+                ),
+                Path::new("fonts/Comic.ttf")
             );
             assert_eq!(format.read(&path).unwrap(), project);
         }

@@ -153,6 +153,16 @@ pub fn font_file_name(font: &[u8]) -> String {
         .unwrap_or_else(|| "Unreadable font".to_owned())
 }
 
+/// The font's PostScript name, which names a single face of a family.
+pub fn post_script_name(font: &[u8]) -> Option<String> {
+    let face = Face::parse(font, 0).ok()?;
+
+    face.names()
+        .into_iter()
+        .filter(|name| name.name_id == name_id::POST_SCRIPT_NAME && name.is_unicode())
+        .find_map(|name| name.to_string())
+}
+
 /// A font's line metrics in pixels, read from `hhea` like snowb's font library does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VerticalMetrics {

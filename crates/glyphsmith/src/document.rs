@@ -117,6 +117,8 @@ fn extension(format: ProjectFormat) -> &'static str {
 mod tests {
     use std::fs;
 
+    use glyphsmith_core::sbf::FontResource;
+
     use super::*;
     use crate::test_support::SAMPLE;
 
@@ -126,6 +128,11 @@ mod tests {
         let path = folder.path().join("comic.sbf");
         fs::write(&path, SAMPLE).unwrap();
         let mut document = Document::open(&path).unwrap();
+        // A font added in the app knows its file, which the readable form refers to.
+        let font_path = folder.path().join("Comic.ttf");
+        let font = &mut document.project.font_mut().fonts[0];
+        fs::write(&font_path, &font.font).unwrap();
+        *font = FontResource::from_file(font.font.to_vec(), &font_path);
         document.project.text.push('%');
         document.project.fill_glyph_entries();
         document.has_unsaved_changes = true;

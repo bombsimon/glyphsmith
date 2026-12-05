@@ -108,8 +108,9 @@ glyphsmith heart_rate.sbf     # open a project
   Font sets the target, fonts, size, characters, stroke and spacing. The
   first font is the main font, the rest are fallbacks or icon sources. Glyph
   nudges a glyph or draws it from another font. Selecting something shows it.
-- **File** menu: New, Open, Save (`.sbf`, or the readable form when the file
-  name ends in `.toml`) and Export, which writes the target's files.
+- **File** menu: New, Open, Save, Save As (the readable `.toml` form), Save as
+  snowb Project (`.sbf`) and Export, which writes the target's files. Save
+  keeps the format of the file you opened.
 - **View** menu: zoom, and an Appearance choice of System, Light or Dark.
 
 ## Command line
@@ -136,6 +137,12 @@ Convert between `.sbf` and the readable form, and inspect a project:
 gsmith convert heart_rate.sbf heart_rate.sbf.toml
 gsmith info heart_rate.sbf
 ```
+
+A `.sbf` holds its fonts, so it's the file to share or open in snowb. The
+readable form only refers to them, as a font file relative to the project or
+an installed font by its PostScript name, and fonts are never copied next to
+it. A font that can't be found is listed as missing, and an installed
+sans-serif stands in for it until it's back.
 
 ### Several screen sizes
 
@@ -175,11 +182,15 @@ its folder deleted.
 
 ### Patching in an icon
 
-In the readable form, add the icon font to `font_files` and point a glyph at
-the character to draw:
+In the readable form, add the icon font to `fonts` and point a glyph at the
+character to draw:
 
 ```toml
-font_files = ["heart_rate.font-0.ttf", "fa-solid-900.ttf"]
+[[fonts]]
+installed = "ComicRelief"
+
+[[fonts]]
+file = "fa-solid-900.ttf"
 
 [project]
 text = "0123456789-#"

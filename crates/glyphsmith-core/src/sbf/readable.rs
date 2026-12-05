@@ -1,70 +1,87 @@
 //! A human readable TOML form of a project, for reviewing and diffing settings.
 //!
-//! Embedded font files are written next to the TOML file instead of inline, so it stays small.
+//! Fonts are listed as the files or installed fonts they come from, never copied, so the TOML
+//! file stays small and fonts aren't spread to wherever projects are saved.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{FontResource, Project, SbfError, SbfVersion};
-use crate::project_file::project_stem;
+use super::{FontResource, FontSource, Project, SbfError, SbfVersion};
+use crate::font_file::extract_face;
+use crate::installed_fonts;
+use crate::render::post_script_name;
 
-const HEADER_COMMENT: &str = "# snowb-bmf project in readable form, convert it back with `gsmith convert`.\n# Font files are relative to this file.\n\n";
+const HEADER_COMMENT: &str = "# snowb-bmf project in readable form, convert it back with `gsmith convert`.\n# Font and image files are relative to this file.\n\n";
 
 /// Written with a borrowed project and read with an owned one.
 #[derive(Serialize, Deserialize)]
 struct ReadableDocument<P> {
     version: String,
+    /// Where each font comes from, in the project's order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fonts: Vec<FontReference>,
+    /// How fonts were listed before they could be installed ones, still read in older files.
+    #[serde(default, skip_serializing)]
     font_files: Vec<PathBuf>,
     project: P,
 }
 
-/// A font file to be written next to the readable document.
-#[derive(Debug, PartialEq)]
-pub struct FontFile<'a> {
-    pub file_name: String,
-    pub content: &'a [u8],
+/// A font file, like `{ file = "fonts/Time.ttf" }`, or an installed font by PostScript name.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FontReference {
+    File(PathBuf),
+    Installed(String),
 }
 
-/// Serializes a project, naming its font files after `file_stem`.
-pub fn to_toml<'a>(
-    project: &'a Project,
-    file_stem: &str,
-) -> Result<(String, Vec<FontFile<'a>>), SbfError> {
-    let font_files = new_font_files(project, file_stem);
-    let font_paths = font_files
-        .iter()
-        .map(|file| PathBuf::from(&file.file_name))
-        .collect();
-    let text = render(project, font_paths, HEADER_COMMENT)?;
+impl FontReference {
+    /// A font without a known source is referred to by its own name, as fonts are never copied.
+    fn of(resource: &FontResource) -> Self {
+        match resource.source.as_ref() {
+            Some(source) if !source.path.is_empty() => Self::File(PathBuf::from(&source.path)),
+            Some(source) if !source.installed_name.is_empty() => {
+                Self::Installed(source.installed_name.clone())
+            }
+            _ => {
+                Self::Installed(post_script_name(&resource.font).unwrap_or_else(|| resource.name()))
+            }
+        }
+    }
 
-    Ok((text, font_files))
+    fn into_source(self) -> FontSource {
+        match self {
+            Self::File(path) => FontSource {
+                path: path.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            Self::Installed(installed_name) => FontSource {
+                installed_name,
+                ..Default::default()
+            },
+        }
+    }
 }
 
-fn new_font_files<'a>(project: &'a Project, file_stem: &str) -> Vec<FontFile<'a>> {
-    project
-        .font()
-        .map_or(&[][..], |font| font.fonts.as_slice())
-        .iter()
-        .enumerate()
-        .map(|(index, resource)| FontFile {
-            file_name: format!(
-                "{file_stem}.font-{index}.{}",
-                font_extension(&resource.font)
-            ),
-            content: &resource.font,
-        })
-        .collect()
+/// Serializes a project, listing where its fonts come from.
+pub fn to_toml(project: &Project) -> Result<String, SbfError> {
+    render(project, HEADER_COMMENT)
 }
 
-/// The document text, listing `font_paths` and leaving out every value at its default.
+/// The document text, leaving out every value at its default.
 ///
 /// Glyphs with nothing set end up as empty tables, which are left out like any other default.
-fn render(project: &Project, font_paths: Vec<PathBuf>, comment: &str) -> Result<String, SbfError> {
+fn render(project: &Project, comment: &str) -> Result<String, SbfError> {
     let document = ReadableDocument {
         version: SbfVersion::CURRENT.to_string(),
-        font_files: font_paths,
+        fonts: project
+            .font()
+            .map_or(&[][..], |font| font.fonts.as_slice())
+            .iter()
+            .map(FontReference::of)
+            .collect(),
+        font_files: Vec::new(),
         project,
     };
     // Going through text keeps 32-bit numbers short, like `1.395`, as the serializer wrote them.
@@ -103,10 +120,13 @@ fn remove_defaults(value: &mut toml::Value) -> bool {
     }
 }
 
-/// Parses a project, loading each listed font file with `load_font`.
+/// Parses a project, loading each font with `load_font`.
+///
+/// A font that can't be loaded keeps its source but no data, so the project still opens and
+/// saving keeps the reference.
 pub fn from_toml(
     text: &str,
-    mut load_font: impl FnMut(&Path) -> std::io::Result<Vec<u8>>,
+    mut load_font: impl FnMut(&FontSource) -> Option<Vec<u8>>,
 ) -> Result<Project, SbfError> {
     let document: ReadableDocument<Project> = toml::from_str(text)?;
 
@@ -115,13 +135,22 @@ pub fn from_toml(
     }
 
     let mut project = document.project;
+    let references = document
+        .fonts
+        .into_iter()
+        .chain(document.font_files.into_iter().map(FontReference::File));
+    let fonts: Vec<FontResource> = references
+        .map(|reference| {
+            let source = reference.into_source();
 
-    if !document.font_files.is_empty() {
-        let fonts = document
-            .font_files
-            .iter()
-            .map(|path| load_font(path).map(|font| FontResource { font: font.into() }))
-            .collect::<Result<_, _>>()?;
+            FontResource {
+                font: load_font(&source).unwrap_or_default().into(),
+                source: Some(source),
+            }
+        })
+        .collect();
+
+    if !fonts.is_empty() {
         project.font_mut().fonts = fonts;
     }
 
@@ -133,50 +162,18 @@ pub fn from_toml(
     Ok(project)
 }
 
-/// Writes the readable document and its font files, returning every path written.
+/// Writes the readable document, returning the path written.
 ///
-/// When the file already exists, its leading comment is kept, and fonts it lists that are
-/// unchanged stay where they are instead of being copied next to it.
+/// When the file already exists, its leading comment is kept.
 pub fn write(project: &Project, toml_path: &Path) -> Result<Vec<PathBuf>, SbfError> {
-    let folder = toml_path.parent().unwrap_or(Path::new(""));
-    let previous = fs::read_to_string(toml_path).ok();
-    let comment = previous
-        .as_deref()
-        .map(leading_comment)
+    let comment = fs::read_to_string(toml_path)
+        .ok()
+        .map(|previous| leading_comment(&previous))
         .filter(|comment| !comment.trim().is_empty())
         .unwrap_or_else(|| HEADER_COMMENT.to_owned());
-    let listed_fonts = previous
-        .as_deref()
-        .map(listed_font_paths)
-        .unwrap_or_default();
-    let mut written = vec![toml_path.to_path_buf()];
-    let mut font_paths = Vec::new();
+    fs::write(toml_path, render(project, &comment)?)?;
 
-    for font_file in new_font_files(project, &project_stem(toml_path).unwrap_or_default()) {
-        let unchanged = listed_fonts
-            .iter()
-            .find(|path| has_content(&folder.join(path), font_file.content));
-
-        match unchanged {
-            Some(path) => font_paths.push(path.clone()),
-            None => {
-                let path = folder.join(&font_file.file_name);
-                fs::write(&path, font_file.content)?;
-                written.push(path);
-                font_paths.push(PathBuf::from(&font_file.file_name));
-            }
-        }
-    }
-
-    fs::write(toml_path, render(project, font_paths, &comment)?)?;
-
-    Ok(written)
-}
-
-/// Whether a file holds exactly `content`, reading it only when the sizes match.
-fn has_content(path: &Path, content: &[u8]) -> bool {
-    fs::metadata(path).is_ok_and(|metadata| metadata.len() == content.len() as u64)
-        && fs::read(path).is_ok_and(|existing| existing == content)
+    Ok(vec![toml_path.to_path_buf()])
 }
 
 /// The comment lines a document starts with, and the blank line after them.
@@ -191,39 +188,24 @@ fn leading_comment(text: &str) -> String {
         })
 }
 
-/// The font files a document lists, whether or not it is otherwise readable.
-fn listed_font_paths(text: &str) -> Vec<PathBuf> {
-    let Ok(mut table) = toml::from_str::<toml::Table>(text) else {
-        return Vec::new();
-    };
-
-    match table.remove("font_files") {
-        Some(toml::Value::Array(paths)) => paths
-            .iter()
-            .filter_map(|path| path.as_str().map(PathBuf::from))
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// Reads a readable document, resolving font files relative to it.
+/// Reads a readable document, resolving font files relative to it and installed fonts by name.
 pub fn read(toml_path: &Path) -> Result<Project, SbfError> {
     let folder = toml_path.parent().unwrap_or(Path::new(""));
     let text = fs::read_to_string(toml_path)?;
 
-    from_toml(&text, |path| fs::read(folder.join(path)))
+    from_toml(&text, |source| load_font(source, folder))
 }
 
-/// Picks a file extension from the font's magic number.
-fn font_extension(font: &[u8]) -> &'static str {
-    match font.get(..4) {
-        Some([0, 1, 0, 0]) | Some(b"true") => "ttf",
-        Some(b"OTTO") => "otf",
-        Some(b"wOFF") => "woff",
-        Some(b"wOF2") => "woff2",
-        Some(b"ttcf") => "ttc",
-        _ => "bin",
+/// The font a source names, or `None` when it can't be found.
+fn load_font(source: &FontSource, folder: &Path) -> Option<Vec<u8>> {
+    if !source.path.is_empty() {
+        let data = fs::read(folder.join(&source.path)).ok()?;
+
+        // A collection's first face is the one used, as when the font was added.
+        return extract_face(data, 0).ok();
     }
+
+    installed_fonts::read_installed(&source.installed_name)
 }
 
 pub(crate) fn is_zero(value: &i32) -> bool {
@@ -278,26 +260,29 @@ pub(crate) mod base64_bytes {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use super::super::{GlyphSource, Metric, PreviewBackground, PreviewText, ReferenceScreen};
     use super::*;
-    use crate::test_support::sample_project;
+    use crate::test_support::{sample_font, sample_project};
 
-    fn round_trip(project: &Project) -> (String, Project) {
-        let (text, font_files) = to_toml(project, "comic").unwrap();
-        let files: HashMap<PathBuf, Vec<u8>> = font_files
-            .iter()
-            .map(|file| (PathBuf::from(&file.file_name), file.content.to_vec()))
-            .collect();
-        let parsed = from_toml(&text, |path| Ok(files[path].clone())).unwrap();
+    /// The sample project with its font as an installed one.
+    fn installed_sample() -> Project {
+        let mut project = sample_project();
+        project.font_mut().fonts = vec![FontResource::installed(
+            sample_font().to_vec(),
+            "ComicRelief",
+        )];
 
-        (text, parsed)
+        project
+    }
+
+    fn load_sample(source: &FontSource) -> Option<Vec<u8>> {
+        (source.installed_name == "ComicRelief" || source.path == "fonts/Comic.ttf")
+            .then(|| sample_font().to_vec())
     }
 
     #[test]
-    fn round_trips_through_toml_with_fonts_as_separate_files() {
-        let mut project = sample_project();
+    fn round_trips_through_toml_referring_to_fonts() {
+        let mut project = installed_sample();
         project.glyph_mut('0').source = Some(GlyphSource {
             font_index: 1,
             letter: "\u{f004}".to_owned(),
@@ -314,10 +299,10 @@ mod tests {
             image_path: "face.png".to_owned(),
         });
 
-        let (text, parsed) = round_trip(&project);
+        let text = to_toml(&project).unwrap();
 
-        assert_eq!(parsed, project);
-        assert!(text.contains(r#"font_files = ["comic.font-0.ttf"]"#));
+        assert_eq!(from_toml(&text, load_sample).unwrap(), project);
+        assert!(text.contains("installed = \"ComicRelief\""), "{text}");
         assert!(text.contains(r#"letter = "U+F004""#), "{text}");
         assert!(text.contains("[[project.export_screens]]"), "{text}");
         assert!(text.contains("[[project.preview_texts]]"), "{text}");
@@ -325,14 +310,34 @@ mod tests {
     }
 
     #[test]
+    fn refers_to_fonts_without_a_source_by_their_own_name() {
+        let text = to_toml(&sample_project()).unwrap();
+        let name = post_script_name(&sample_font()).unwrap();
+
+        assert!(text.contains(&format!("installed = \"{name}\"")), "{text}");
+    }
+
+    #[test]
+    fn opens_projects_whose_fonts_are_missing_and_keeps_referring_to_them() {
+        let text = to_toml(&installed_sample()).unwrap();
+
+        let project = from_toml(&text, |_| None).unwrap();
+        let font = &project.font().unwrap().fonts[0];
+
+        assert!(font.is_missing());
+        assert_eq!(font.name(), "ComicRelief");
+        assert_eq!(to_toml(&project).unwrap(), text);
+    }
+
+    #[test]
     fn leaves_out_glyphs_and_values_at_their_defaults() {
-        let mut project = sample_project();
+        let mut project = installed_sample();
         project.glyph_mut('1').adjust_metric = Some(Metric {
             x_advance: 2,
             ..Default::default()
         });
 
-        let (text, _) = to_toml(&project, "comic").unwrap();
+        let text = to_toml(&project).unwrap();
 
         assert!(text.starts_with(HEADER_COMMENT));
         assert!(text.contains("[project.glyphs.1.adjust_metric]"));
@@ -345,49 +350,41 @@ mod tests {
     }
 
     #[test]
-    fn reads_handwritten_documents() {
-        let text = "version = \"1.3.0\"\nfont_files = []\n\n[project]\ntext = \"0123\"\n\n[project.style.font]\nsize = 40\n\n[project.glyphs.a.source]\nletter = \"U\"\n";
+    fn reads_handwritten_and_older_documents() {
+        let text = "version = \"1.3.0\"\nfont_files = [\"fonts/Comic.ttf\"]\n\n[project]\ntext = \"0123\"\n\n[project.style.font]\nsize = 40\n\n[project.glyphs.a.source]\nletter = \"U\"\n";
 
-        let project = from_toml(text, |_| unreachable!()).unwrap();
+        let project = from_toml(text, load_sample).unwrap();
 
         assert_eq!(project.text, "0123");
         assert_eq!(project.font().unwrap().size, 40);
+        assert_eq!(project.font().unwrap().fonts[0].font, sample_font());
         assert_eq!(project.glyphs["a"].source.as_ref().unwrap().letter, "U");
         assert!(matches!(
-            from_toml(&text.replace("1.3.0", "1.2.0"), |_| unreachable!()),
+            from_toml(&text.replace("1.3.0", "1.2.0"), load_sample),
             Err(SbfError::ReadableVersion(version)) if version == "1.2.0"
         ));
     }
 
     #[test]
-    fn saving_again_keeps_comments_and_font_locations() {
+    fn saving_again_keeps_comments_and_never_copies_fonts() {
         let folder = tempfile::tempdir().unwrap();
-        let project = sample_project();
-        fs::create_dir(folder.path().join("fonts")).unwrap();
+        let path = folder.path().join("comic.sbf.toml");
+        let project = installed_sample();
+        let text = to_toml(&project).unwrap();
         fs::write(
-            folder.path().join("fonts/Comic.ttf"),
-            &project.font().unwrap().fonts[0].font,
+            &path,
+            text.replace(HEADER_COMMENT, "# Digits for the time.\n\n"),
         )
         .unwrap();
-        let path = folder.path().join("comic.sbf.toml");
-        let (text, _) = to_toml(&project, "comic").unwrap();
-        let handwritten = text
-            .replace(HEADER_COMMENT, "# Digits for the time.\n\n")
-            .replace("comic.font-0.ttf", "fonts/Comic.ttf");
-        fs::write(&path, handwritten).unwrap();
 
-        let written = write(&read(&path).unwrap(), &path).unwrap();
-        let saved = fs::read_to_string(&path).unwrap();
+        let written = write(&project, &path).unwrap();
 
         assert_eq!(written, vec![path.clone()]);
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
         assert!(
-            saved.starts_with("# Digits for the time.\n\nversion"),
-            "{saved}"
+            fs::read_to_string(&path)
+                .unwrap()
+                .starts_with("# Digits for the time.\n\nversion")
         );
-        assert!(
-            saved.contains(r#"font_files = ["fonts/Comic.ttf"]"#),
-            "{saved}"
-        );
-        assert_eq!(read(&path).unwrap(), project);
     }
 }

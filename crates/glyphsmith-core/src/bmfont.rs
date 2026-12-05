@@ -10,12 +10,13 @@ use tiny_skia::{Color, Pixmap};
 use ttf_parser::Face;
 
 use crate::color::parse_css_color;
+use crate::installed_fonts;
 use crate::pack::ShelfPacker;
 use crate::playdate;
 use crate::render::{
     GlyphRenderer, GlyphStyle, RenderedGlyph, StrokeMode, StrokeStyle, VerticalMetrics, face_name,
 };
-use crate::sbf::{Fill, Metric, Project, Style};
+use crate::sbf::{Fill, FontResource, Metric, Project, Style};
 use crate::target::{ExportTarget, ONE_BIT_THRESHOLD};
 
 /// snowb's fill type for a single colour, the others being gradients and patterns.
@@ -25,6 +26,8 @@ pub const SOLID_FILL: i32 = 0;
 pub enum BuildError {
     #[error("the project has no font file")]
     NoFont,
+    #[error("{0} is missing and no installed font can stand in for it")]
+    MissingFont(String),
     #[error("font file {index} could not be read: {source}")]
     InvalidFont {
         index: usize,
@@ -304,8 +307,9 @@ impl<'a> BitmapFontBuilder<'a> {
             .iter()
             .enumerate()
             .map(|(index, resource)| {
-                Face::parse(&resource.font, 0)
-                    .map_err(|source| BuildError::InvalidFont { index, source })
+                let data = Self::font_data(resource, &mut warnings)?;
+
+                Face::parse(data, 0).map_err(|source| BuildError::InvalidFont { index, source })
             })
             .collect::<Result<Vec<_>, _>>()?;
         let size = font.size as f32;
@@ -395,6 +399,27 @@ impl<'a> BitmapFontBuilder<'a> {
             warnings,
             target,
         })
+    }
+
+    /// The font's bytes, or an installed font's when it couldn't be loaded, so the project
+    /// still builds.
+    fn font_data<'f>(
+        resource: &'f FontResource,
+        warnings: &mut Vec<String>,
+    ) -> Result<&'f [u8], BuildError> {
+        if !resource.is_missing() {
+            return Ok(&resource.font);
+        }
+
+        let stand_in = installed_fonts::fallback_font()
+            .ok_or_else(|| BuildError::MissingFont(resource.name()))?;
+        warnings.push(format!(
+            "{} is missing, so {} stands in",
+            resource.name(),
+            stand_in.name()
+        ));
+
+        Ok(&stand_in.font)
     }
 
     /// The project-wide nudge plus the glyph's own.
