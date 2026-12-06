@@ -6,10 +6,10 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use glyphsmith_core::bmfont::BitmapFontBuilder;
 use glyphsmith_core::device::ScreenShape;
-use glyphsmith_core::export::{self, Export, export_all, export_font};
+use glyphsmith_core::export::{self, Export, OutputExport, export_all, export_font};
 use glyphsmith_core::project::new_project;
 use glyphsmith_core::project_file::{ProjectFormat, stem_without};
-use glyphsmith_core::sbf::{self, Project, ReferenceScreen};
+use glyphsmith_core::sbf::{self, ExportOutput, Project, ReferenceScreen};
 use glyphsmith_core::screen_scale::{reference_screen, scale_for_screen};
 use glyphsmith_core::target::ExportTarget;
 
@@ -50,14 +50,16 @@ struct BuildArguments {
     /// Characters to include, like `0123456789:`.
     #[arg(long)]
     text: Option<String>,
-    /// Output path without extension. Defaults to the project or font file name.
+    /// Output path without extension, instead of the project's saved outputs. Defaults to the
+    /// project or font file name.
     #[arg(long, short)]
     output: Option<PathBuf>,
     /// Also save the settings used as a project, `.sbf` or `.toml`.
     #[arg(long)]
     save_project: Option<PathBuf>,
-    /// The screen the font size and stroke were chosen for, like `454` or `400x240`.
-    #[arg(long, value_parser = parse_screen)]
+    /// The screen the font size and stroke were chosen for, like `454`, `400x240` or, with its
+    /// shape, `round-454x454`.
+    #[arg(long, value_parser = parse_screen_with_any_shape)]
     reference_screen: Option<ReferenceScreen>,
     /// Build for another screen, like `260` or `400x240`, scaling from the reference screen,
     /// instead of the screens the project is exported for.
@@ -67,10 +69,23 @@ struct BuildArguments {
     /// Repeat for more screens. Replaces the screens the project is exported for.
     #[arg(long = "export-screen", value_parser = parse_export_screen)]
     export_screens: Vec<ReferenceScreen>,
-    /// The resource id for a new entry in an existing `fonts.xml` next to the output.
-    /// Defaults to the output name in PascalCase.
+    /// The resource id for a new entry in an existing `fonts.xml` next to the output, instead
+    /// of the project's saved outputs. Defaults to the output name in PascalCase.
     #[arg(long)]
     font_id: Option<String>,
+    /// Export under this path without extension, like `resources/fonts/date`, with another
+    /// font id after `=`, like `resources/fonts/date_large=DateLarge`. Repeat for more names.
+    /// Replaces the outputs the project is exported to.
+    #[arg(
+        long = "export-output",
+        value_parser = parse_export_output,
+        conflicts_with_all = ["output", "font_id", "screen"],
+    )]
+    export_outputs: Vec<ExportOutput>,
+    /// Write the design size into the resource folder for the design screen, like
+    /// `resources-round-240x240`, instead of the folder the output names.
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+    design_size_in_screen_folder: Option<bool>,
     /// What the font is for: `connect-iq` (white on black and `fonts.xml`), `bmfont` (white
     /// on transparent, for game engines) or `playdate` (a 1-bit Playdate font table).
     #[arg(long, value_parser = parse_target)]
@@ -115,6 +130,26 @@ fn parse_export_screen(name: &str) -> Result<ReferenceScreen, String> {
     })
 }
 
+/// Reads a screen with or without its shape, as only folders need the shape.
+fn parse_screen_with_any_shape(name: &str) -> Result<ReferenceScreen, String> {
+    parse_export_screen(name).or_else(|_| parse_screen(name))
+}
+
+fn parse_export_output(output: &str) -> Result<ExportOutput, String> {
+    let (path, font_id) = output.split_once('=').unwrap_or((output, ""));
+
+    if path.is_empty() {
+        return Err(format!(
+            "{output:?} needs a path, like resources/fonts/date"
+        ));
+    }
+
+    Ok(ExportOutput {
+        path: path.to_owned(),
+        font_id: font_id.to_owned(),
+    })
+}
+
 fn parse_target(name: &str) -> Result<ExportTarget, String> {
     ExportTarget::parse(name).ok_or_else(|| {
         let names: Vec<&str> = ExportTarget::ALL
@@ -140,6 +175,14 @@ impl BuildArguments {
 
         if !self.export_screens.is_empty() {
             project.export_screens = self.export_screens.clone();
+        }
+
+        if !self.export_outputs.is_empty() {
+            project.export_outputs = self.export_outputs.clone();
+        }
+
+        if let Some(in_screen_folder) = self.design_size_in_screen_folder {
+            project.design_size_in_screen_folder = in_screen_folder;
         }
 
         Ok(project)
@@ -203,6 +246,20 @@ impl BuildArguments {
         stem_without(source, &SOURCE_EXTENSIONS).context("the output needs a file name")
     }
 
+    /// Where to export: the command line's output when it names one, or else the project's.
+    fn outputs(&self, project: &Project) -> Result<Vec<ExportOutput>> {
+        if self.output.is_some() || self.font_id.is_some() || project.export_outputs.is_empty() {
+            let path = self.output_folder().join(self.output_stem()?);
+
+            return Ok(vec![ExportOutput {
+                path: path.to_string_lossy().into_owned(),
+                font_id: self.font_id.clone().unwrap_or_default(),
+            }]);
+        }
+
+        Ok(project.export_outputs.clone())
+    }
+
     fn output_folder(&self) -> PathBuf {
         self.output
             .as_ref()
@@ -213,7 +270,6 @@ impl BuildArguments {
 
     fn run(&self) -> Result<()> {
         let project = self.project()?;
-        let stem = self.output_stem()?;
         let built_project = match &self.screen {
             Some(_) if reference_screen(&project).is_none() => {
                 bail!(
@@ -230,25 +286,16 @@ impl BuildArguments {
             eprintln!("warning: {warning}");
         }
 
-        let fnt_path = self.output_folder().join(format!("{stem}.fnt"));
-        let font_id = self.font_id.as_deref();
-
-        // A size given on the command line replaces the project's own list of sizes.
+        // A size given on the command line replaces the project's own sizes and outputs.
         if self.screen.is_some() {
+            let fnt_path = self
+                .output_folder()
+                .join(format!("{}.fnt", self.output_stem()?));
+            let font_id = self.font_id.as_deref();
             print_export(&export_font(&font, &project.text, &fnt_path, font_id)?);
         } else {
-            let (export, screens) = export_all(&font, &project, &fnt_path, font_id)?;
-            print_export(&export);
-
-            for screen in screens {
-                for warning in &screen.warnings {
-                    eprintln!(
-                        "warning: {}: {warning}",
-                        export::resource_folder(&screen.screen)
-                    );
-                }
-
-                print_export(&screen.export);
+            for output in export_all(&font, &project, &self.outputs(&project)?)? {
+                print_output_export(&output);
             }
         }
 
@@ -257,6 +304,21 @@ impl BuildArguments {
         }
 
         Ok(())
+    }
+}
+
+fn print_output_export(output: &OutputExport) {
+    print_export(&output.export);
+
+    for screen in &output.screens {
+        for warning in &screen.warnings {
+            eprintln!(
+                "warning: {}: {warning}",
+                export::resource_folder(&screen.screen)
+            );
+        }
+
+        print_export(&screen.export);
     }
 }
 
@@ -377,6 +439,15 @@ mod tests {
             "semi-round"
         );
         assert!(parse_export_screen("260x260").is_err());
+    }
+
+    #[test]
+    fn parses_export_outputs_with_an_optional_font_id() {
+        let output = parse_export_output("resources/fonts/date_large=DateLarge").unwrap();
+
+        assert_eq!(output.path, "resources/fonts/date_large");
+        assert_eq!(output.font_id, "DateLarge");
+        assert_eq!(parse_export_output("date").unwrap().font_id, "");
     }
 
     #[test]

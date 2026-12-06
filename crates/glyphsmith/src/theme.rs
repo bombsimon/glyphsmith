@@ -400,6 +400,23 @@ pub fn property_row<R>(ui: &mut Ui, label: &str, add_contents: impl FnOnce(&mut 
     .inner
 }
 
+/// A property row whose controls stack, with its name beside the first of them.
+pub fn property_block<R>(ui: &mut Ui, label: &str, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            vec2(LABEL_WIDTH, CONTROL_HEIGHT),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.set_min_width(LABEL_WIDTH);
+                ui.label(RichText::new(label).color(secondary_text_color(ui)));
+            },
+        );
+
+        ui.vertical(add_contents).inner
+    })
+    .inner
+}
+
 /// A short explanation in small secondary text, wrapped to the sidebar.
 pub fn caption(ui: &mut Ui, text: impl Into<String>) {
     ui.label(

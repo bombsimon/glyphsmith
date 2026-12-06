@@ -13,7 +13,7 @@ use thiserror::Error;
 use crate::bmfont::{BitmapFont, BitmapFontBuilder, BuildError};
 use crate::device::ScreenShape;
 use crate::fonts_xml::{self, Change, FontDeclaration, FontsXmlError};
-use crate::sbf::{Project, ReferenceScreen};
+use crate::sbf::{ExportOutput, Project, ReferenceScreen};
 use crate::screen_scale::{reference_screen, scale_for_screen};
 use crate::target::ExportTarget;
 
@@ -26,6 +26,8 @@ pub enum ExportError {
     NoFileName(PathBuf),
     #[error("other screen sizes need the screen the project is designed for")]
     NoReferenceScreen,
+    #[error("the design size's own folder needs the design screen's shape, like round-454x454")]
+    NoDesignScreenShape,
     #[error(transparent)]
     Build(#[from] BuildError),
     #[error("writing {path}: {source}")]
@@ -57,6 +59,13 @@ impl Export {
             Some((Change::Unchanged, _)) | None => None,
         }
     }
+}
+
+/// What exporting to one output wrote, for the design screen and each other size.
+#[derive(Debug)]
+pub struct OutputExport {
+    pub export: Export,
+    pub screens: Vec<ScreenExport>,
 }
 
 /// What exporting the font for another screen size wrote.
@@ -117,56 +126,97 @@ pub fn export_font(
     })
 }
 
-/// Writes a built font beside `fnt_path`, then the project's other screen sizes.
+/// Writes a font built for the design screen to each output, then the project's other sizes.
+///
+/// Each size is built once and written to every output, so naming one font twice costs little.
 pub fn export_all(
     font: &BitmapFont,
     project: &Project,
-    fnt_path: &Path,
-    font_id: Option<&str>,
-) -> Result<(Export, Vec<ScreenExport>), ExportError> {
-    let export = export_font(font, &project.text, fnt_path, font_id)?;
+    outputs: &[ExportOutput],
+) -> Result<Vec<OutputExport>, ExportError> {
+    let design_screen = design_screen_folder(project)?;
+    let needs_reference = !project.export_screens.is_empty() || design_screen.is_some();
 
-    Ok((export, export_for_screens(project, fnt_path, font_id)?))
-}
-
-/// Builds and writes the font for every screen size the project is exported for.
-///
-/// `fnt_path` is where the font for the reference screen goes, and each size goes into its
-/// own resource folder beside it, as [`path_for_screen`] places it.
-pub fn export_for_screens(
-    project: &Project,
-    fnt_path: &Path,
-    font_id: Option<&str>,
-) -> Result<Vec<ScreenExport>, ExportError> {
-    if project.export_screens.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    if reference_screen(project).is_none() {
+    if needs_reference && reference_screen(project).is_none() {
         return Err(ExportError::NoReferenceScreen);
     }
 
-    project
+    // With the design size in its own folder, the same screen among the others would be written twice.
+    let screen_fonts = project
         .export_screens
         .iter()
+        .filter(|screen| design_screen.is_none_or(|design| !same_screen(design, screen)))
         .map(|screen| {
             let font = BitmapFontBuilder::new(&scale_for_screen(project, screen)).build()?;
-            let path = path_for_screen(fnt_path, screen);
 
-            if let Some(folder) = path.parent() {
-                fs::create_dir_all(folder).map_err(|source| ExportError::Write {
-                    path: folder.to_path_buf(),
-                    source,
-                })?;
-            }
+            Ok((screen, font))
+        })
+        .collect::<Result<Vec<_>, ExportError>>()?;
 
-            Ok(ScreenExport {
-                screen: screen.clone(),
-                export: export_font(&font, &project.text, &path, font_id)?,
-                warnings: font.warnings,
-            })
+    outputs
+        .iter()
+        .map(|output| {
+            let fnt_path = fnt_path(output);
+            let font_id = Some(output.font_id.as_str()).filter(|id| !id.is_empty());
+            let design_path = match design_screen {
+                Some(screen) => path_for_screen(&fnt_path, screen),
+                None => fnt_path.clone(),
+            };
+            create_folder_for(&design_path)?;
+            let export = export_font(font, &project.text, &design_path, font_id)?;
+            let screens = screen_fonts
+                .iter()
+                .map(|(screen, screen_font)| {
+                    let path = path_for_screen(&fnt_path, screen);
+                    create_folder_for(&path)?;
+
+                    Ok(ScreenExport {
+                        screen: (*screen).clone(),
+                        export: export_font(screen_font, &project.text, &path, font_id)?,
+                        warnings: screen_font.warnings.clone(),
+                    })
+                })
+                .collect::<Result<_, ExportError>>()?;
+
+            Ok(OutputExport { export, screens })
         })
         .collect()
+}
+
+/// Where an output's `.fnt` goes. The extension is added rather than swapped, so a name
+/// with a dot, like `date.v2`, keeps it.
+pub fn fnt_path(output: &ExportOutput) -> PathBuf {
+    PathBuf::from(format!("{}.fnt", output.path))
+}
+
+/// The design screen, when the design size goes into that screen's own folder.
+fn design_screen_folder(project: &Project) -> Result<Option<&ReferenceScreen>, ExportError> {
+    if !project.design_size_in_screen_folder {
+        return Ok(None);
+    }
+
+    match reference_screen(project) {
+        None => Err(ExportError::NoReferenceScreen),
+        // A screen known only by its size would land in a rectangle folder, wrong for a watch.
+        Some(screen) if screen.shape.is_empty() => Err(ExportError::NoDesignScreenShape),
+        Some(screen) => Ok(Some(screen)),
+    }
+}
+
+fn same_screen(left: &ReferenceScreen, right: &ReferenceScreen) -> bool {
+    resource_folder(left) == resource_folder(right)
+}
+
+fn create_folder_for(path: &Path) -> Result<(), ExportError> {
+    match path.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => {
+            fs::create_dir_all(folder).map_err(|source| ExportError::Write {
+                path: folder.to_path_buf(),
+                source,
+            })
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The resource folder for a screen's shape and size, like `resources-round-260x260`.
@@ -364,6 +414,13 @@ mod tests {
         crate::sbf::readable::read(&path).unwrap()
     }
 
+    fn output(path: &Path, font_id: &str) -> ExportOutput {
+        ExportOutput {
+            path: path.to_string_lossy().into_owned(),
+            font_id: font_id.to_owned(),
+        }
+    }
+
     #[test]
     fn exports_every_size_into_its_own_folder() {
         let folder = tempfile::tempdir().unwrap();
@@ -376,15 +433,16 @@ mod tests {
         .unwrap();
         let mut project = example_project();
         project.export_screens = vec![screen(260, 260, "round"), screen(390, 390, "round")];
+        let font = BitmapFontBuilder::new(&project).build().unwrap();
+        let outputs = [output(
+            &folder.path().join("resources/fonts/heart_rate"),
+            "",
+        )];
 
-        let exports = export_for_screens(
-            &project,
-            &folder.path().join("resources/fonts/heart_rate.fnt"),
-            None,
-        )
-        .unwrap();
+        let exports = export_all(&font, &project, &outputs).unwrap();
+        let screens = &exports[0].screens;
 
-        assert_eq!(exports.len(), 2);
+        assert_eq!(screens.len(), 2);
         assert!(declared.join("heart_rate.fnt").is_file());
         assert!(
             folder
@@ -393,10 +451,10 @@ mod tests {
                 .is_file()
         );
         assert!(matches!(
-            exports[0].export.fonts_xml,
+            screens[0].export.fonts_xml,
             Some((Change::Updated, _))
         ));
-        assert!(exports[1].export.fonts_xml.is_none());
+        assert!(screens[1].export.fonts_xml.is_none());
         assert!(
             !folder
                 .path()
@@ -407,13 +465,48 @@ mod tests {
     }
 
     #[test]
+    fn puts_the_design_size_in_its_own_folder_under_each_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut project = example_project();
+        project.font_mut().reference_screen = Some(screen(240, 240, "round"));
+        project.export_screens = vec![screen(240, 240, "round"), screen(454, 454, "round")];
+        project.design_size_in_screen_folder = true;
+        let font = BitmapFontBuilder::new(&project).build().unwrap();
+        let base = folder.path().join("resources/fonts");
+        let outputs = [
+            output(&base.join("date"), "Date"),
+            output(&base.join("date_large"), ""),
+        ];
+
+        let exports = export_all(&font, &project, &outputs).unwrap();
+
+        assert_eq!(exports.len(), 2);
+        assert_eq!(
+            exports[0].screens.len(),
+            1,
+            "the design screen is written once"
+        );
+        assert!(!base.exists());
+
+        for name in ["date", "date_large"] {
+            for size in ["240x240", "454x454"] {
+                let path = folder
+                    .path()
+                    .join(format!("resources-round-{size}/fonts/{name}.fnt"));
+                assert!(path.is_file(), "{}", path.display());
+            }
+        }
+    }
+
+    #[test]
     fn other_sizes_need_a_reference_screen() {
         let mut project = example_project();
+        let font = BitmapFontBuilder::new(&project).build().unwrap();
         project.font_mut().reference_screen = None;
         project.export_screens = vec![screen(260, 260, "round")];
 
         assert!(matches!(
-            export_for_screens(&project, Path::new("heart_rate.fnt"), None),
+            export_all(&font, &project, &[output(Path::new("heart_rate"), "")]),
             Err(ExportError::NoReferenceScreen)
         ));
     }

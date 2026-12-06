@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::{FontResource, FontSource, Project, SbfError, SbfVersion};
 use crate::render::post_script_name;
 
-const HEADER_COMMENT: &str = "# snowb-bmf project in readable form, convert it back with `gsmith convert`.\n# Font and image files are relative to this file.\n\n";
+const HEADER_COMMENT: &str = "# snowb-bmf project in readable form, convert it back with `gsmith convert`.\n# Font, image and output paths are relative to this file.\n\n";
 
 /// Written with a borrowed project and read with an owned one.
 #[derive(Serialize, Deserialize)]

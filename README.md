@@ -202,6 +202,37 @@ declare it with the same id in each folder's `fonts.xml` once. Exports then
 keep each declaration up to date. A size you don't need can be unticked, and
 its folder deleted.
 
+### Saving where a project exports
+
+A project can also remember where it exports to, so building it needs no
+flags. Each output is a path without extension, with an optional font id for
+`fonts.xml`. One project can export under several names, for a watch face that
+loads the same font under two ids:
+
+```sh
+gsmith build fonts/date_small.toml --reference-screen round-240x240 \
+  --export-output resources/fonts/date=Date \
+  --export-output resources/fonts/date_large=DateLarge \
+  --design-size-in-screen-folder --save-project fonts/date_small.toml
+gsmith build fonts/date_small.toml
+```
+
+Outputs are saved relative to the project file. `--output` and `--font-id`
+still build a single output instead, so existing commands keep working.
+
+By default the design size goes in the folder an output names, here
+`resources/fonts`, as the fallback for every other screen.
+`--design-size-in-screen-folder` writes it into the design screen's own
+folder instead, here `resources-round-240x240/fonts`. That needs the design
+screen's shape, which `--reference-screen round-240x240` gives. Projects
+designed for different screens can then share `resources/fonts/date`, each
+landing in its own folder.
+
+In the studio, both are in the Export section: **Add…** under **Outputs**
+adds a place to export to, and **Design size** picks **Output folder** or
+**Screen folder**. With outputs saved, **Export** writes them all without
+asking where.
+
 ### Patching in an icon
 
 In the readable form, add the icon font to `fonts` and point a glyph at the

@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::fs;
+use std::path::Path;
 
 use eframe::egui::{
     self, Align, ComboBox, DragValue, Layout, PopupCloseBehavior, ScrollArea, Slider, Ui,
@@ -16,6 +17,7 @@ use glyphsmith_core::screen_scale::{reference_screen, scale_for_screen};
 use glyphsmith_core::target::ExportTarget;
 
 use crate::color_field;
+use crate::export_outputs;
 use crate::font_names::FontNames;
 use crate::font_picker::InstalledFontPicker;
 use crate::text_input::{color_from_css, color_to_css};
@@ -55,10 +57,13 @@ impl FontPanel {
     /// `screen` is the previewed screen, which sizes can follow.
     /// `design_screen_installed` tells whether the screen the project was designed for is in
     /// the device list, and `screen_sizes` are the sizes of every device in it.
+    /// `project_path` is where the project is saved, if it is.
+    #[allow(clippy::too_many_arguments)]
     pub fn ui(
         &mut self,
         ui: &mut Ui,
         project: &mut Project,
+        project_path: Option<&Path>,
         font_names: &FontNames,
         screen: Option<&ReferenceScreen>,
         design_screen_installed: bool,
@@ -68,10 +73,17 @@ impl FontPanel {
 
         theme::section(ui, "Export", |ui| {
             changed |= Self::target(ui, project);
-
             // The Playdate has one screen size.
-            if ExportTarget::of(project) != ExportTarget::Playdate {
+            let has_sizes = ExportTarget::of(project) != ExportTarget::Playdate;
+
+            if has_sizes {
                 changed |= Self::export_screens(ui, project, screen_sizes);
+            }
+
+            changed |= export_outputs::outputs(ui, project, project_path);
+
+            if has_sizes {
+                changed |= export_outputs::design_size_folder(ui, project);
             }
         });
         theme::section(ui, "Fonts", |ui| {

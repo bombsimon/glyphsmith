@@ -271,6 +271,23 @@ message Project {
 
   // The screen the project was last previewed on, which it opens on again.
   ReferenceScreen previewScreen = 1004;
+
+  // Where exports go, each built for the design screen and every export screen.
+  repeated ExportOutput exportOutputs = 1005;
+
+  // Writes the design size into the resource folder for the design screen's shape and size,
+  // instead of the folder an output names, so projects for different screens can share a path.
+  bool designSizeInScreenFolder = 1006;
+}
+
+// One place a font is exported to.
+message ExportOutput {
+  // The `.fnt` file without its extension, like "resources/fonts/date", relative to the
+  // project file once saved.
+  string path = 1;
+
+  // The id the font is declared under in `fonts.xml`. Empty uses the file name in PascalCase.
+  string fontId = 2;
 }
 
 message PreviewBackground {

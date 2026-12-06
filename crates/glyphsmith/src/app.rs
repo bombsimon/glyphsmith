@@ -13,9 +13,9 @@ use eframe::egui::{
 };
 use glyphsmith_core::bmfont::{BitmapFont, BitmapFontBuilder};
 use glyphsmith_core::device::DeviceSource;
-use glyphsmith_core::export::{Export, ScreenExport, export_all, resource_folder};
+use glyphsmith_core::export::{OutputExport, export_all, resource_folder};
 use glyphsmith_core::project_file::ProjectFormat;
-use glyphsmith_core::sbf::{Project, ReferenceScreen};
+use glyphsmith_core::sbf::{ExportOutput, Project, ReferenceScreen};
 use glyphsmith_core::screen_scale::{reference_screen, scale_for_screen};
 use glyphsmith_core::target::ExportTarget;
 
@@ -251,27 +251,37 @@ impl StudioApp {
         });
     }
 
+    /// Exports to the project's saved outputs, or asks where to when it has none.
     fn export(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("BMFont", &["fnt"])
-            .set_file_name(format!("{}.fnt", self.document.export_stem()))
-            .save_file()
-        else {
-            return;
+        let project = &self.document.project;
+        let outputs = if project.export_outputs.is_empty() {
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("BMFont", &["fnt"])
+                .set_file_name(format!("{}.fnt", self.document.export_stem()))
+                .save_file()
+            else {
+                return;
+            };
+
+            vec![ExportOutput {
+                path: path.with_extension("").to_string_lossy().into_owned(),
+                font_id: String::new(),
+            }]
+        } else {
+            project.export_outputs.clone()
         };
 
         // Built again here, as the preview's font may still be catching up with an edit.
-        let project = &self.document.project;
         let screen = self.preview.reference_screen();
         let exported = BitmapFontBuilder::new(&project_for_screen(project, screen.as_ref()))
             .build()
             .map_err(|error| error.to_string())
             .and_then(|font| {
-                export_all(&font, project, &path, None).map_err(|error| error.to_string())
+                export_all(&font, project, &outputs).map_err(|error| error.to_string())
             });
 
         self.status = Some(match exported {
-            Ok((export, screens)) => export_status(&export, &screens),
+            Ok(exports) => export_status(&exports),
             Err(error) => Status::Error(format!("Could not export: {error}")),
         });
     }
@@ -391,10 +401,17 @@ impl StudioApp {
                 .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
         }
 
+        let project = &self.document.project;
         let export_hint = format!(
             "Write the font for {} (⌘E)",
-            ExportTarget::of(&self.document.project).label()
+            ExportTarget::of(project).label()
         );
+        // Saved outputs export straight away, without asking where.
+        let export_label = if project.export_outputs.is_empty() {
+            "Export…"
+        } else {
+            "Export"
+        };
         // Both sides change the preview, one after the other.
         let preview = RefCell::new(&mut self.preview);
         let appearance = self.appearance;
@@ -410,7 +427,7 @@ impl StudioApp {
             },
             |ui| {
                 let clicked = ui
-                    .add(theme::primary_button(ui, "Export…"))
+                    .add(theme::primary_button(ui, export_label))
                     .on_hover_text(export_hint)
                     .clicked();
                 ui.add_space(16.0);
@@ -459,6 +476,7 @@ impl StudioApp {
                     self.font_panel.ui(
                         ui,
                         &mut self.document.project,
+                        self.document.path.as_deref(),
                         font_names,
                         self.preview.reference_screen().as_ref(),
                         design_screen_installed,
@@ -520,37 +538,48 @@ impl StudioApp {
 }
 
 /// Says what an export wrote, warning when another size lost characters or settings.
-fn export_status(export: &Export, screens: &[ScreenExport]) -> Status {
-    let written: Vec<String> = export
-        .written
+fn export_status(exports: &[OutputExport]) -> Status {
+    let messages: Vec<String> = exports.iter().map(output_summary).collect();
+    let message = format!("Exported {}", messages.join("; "));
+    let mut warned: Vec<String> = exports
         .iter()
-        .map(|path| path.display().to_string())
-        .collect();
-    let mut message = format!("Exported {}", written.join(" and "));
-
-    if let Some(summary) = export.fonts_xml_summary() {
-        let _ = write!(message, ", {summary}");
-    }
-
-    if !screens.is_empty() {
-        let folders: Vec<String> = screens
-            .iter()
-            .map(|screen| resource_folder(&screen.screen))
-            .collect();
-        let _ = write!(message, ", and the same for {}", folders.join(", "));
-    }
-
-    let warned: Vec<String> = screens
-        .iter()
+        .flat_map(|output| &output.screens)
         .filter(|screen| !screen.warnings.is_empty())
         .map(|screen| screen.screen.size_label())
         .collect();
+    warned.dedup();
 
     if warned.is_empty() {
         Status::Info(message)
     } else {
         Status::Warning(format!("{message}, with warnings at {}", warned.join(", ")))
     }
+}
+
+/// What one output wrote, like `time.fnt and time.png, and the same for resources-round-260x260`.
+fn output_summary(output: &OutputExport) -> String {
+    let written: Vec<String> = output
+        .export
+        .written
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    let mut message = written.join(" and ");
+
+    if let Some(summary) = output.export.fonts_xml_summary() {
+        let _ = write!(message, ", {summary}");
+    }
+
+    if !output.screens.is_empty() {
+        let folders: Vec<String> = output
+            .screens
+            .iter()
+            .map(|screen| resource_folder(&screen.screen))
+            .collect();
+        let _ = write!(message, ", and the same for {}", folders.join(", "));
+    }
+
+    message
 }
 
 /// Where the chosen device source is remembered between launches.

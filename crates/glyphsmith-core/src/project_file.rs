@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::sbf::{self, Project, SbfError, readable};
 
@@ -79,6 +79,12 @@ fn resolve_paths(project: &mut Project, folder: &Path) {
     for path in paths_mut(project) {
         *path = folder.join(&*path).to_string_lossy().into_owned();
     }
+
+    for output in &mut project.export_outputs {
+        output.path = normalize(&folder.join(&output.path))
+            .to_string_lossy()
+            .into_owned();
+    }
 }
 
 /// The project with paths inside `folder` made relative, copied only when one is.
@@ -104,11 +110,76 @@ fn relative_paths<'a>(project: &'a Project, folder: &Path) -> Cow<'a, Project> {
         }
     }
 
+    // Outputs usually sit beside the project's folder rather than in it, like `../resources`.
+    for output in &mut copy.export_outputs {
+        if let Some(relative) = relative_path(Path::new(&output.path), folder) {
+            output.path = relative.to_string_lossy().into_owned();
+            changed = true;
+        }
+    }
+
     if changed {
         Cow::Owned(copy)
     } else {
         Cow::Borrowed(project)
     }
+}
+
+/// `path` with `.` dropped and each `..` taking away the folder before it, without touching
+/// the disk, where the path may not exist yet.
+fn normalize(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir
+                if matches!(
+                    normalized.components().next_back(),
+                    Some(Component::Normal(_))
+                ) =>
+            {
+                normalized.pop();
+            }
+            other => normalized.push(other),
+        }
+    }
+
+    normalized
+}
+
+/// `path` as seen from `folder`, stepping out with `..` where needed, when both are absolute
+/// or both relative to the same place.
+pub fn relative_path(path: &Path, folder: &Path) -> Option<PathBuf> {
+    if path.is_absolute() != folder.is_absolute() {
+        return None;
+    }
+
+    let path = normalize(path);
+    let folder = normalize(folder);
+    let shared = path
+        .components()
+        .zip(folder.components())
+        .take_while(|(left, right)| left == right)
+        .count();
+
+    // Different roots, or a folder that already steps out, can't be reached by stepping up.
+    if (path.is_absolute() && shared == 0)
+        || folder
+            .components()
+            .skip(shared)
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return None;
+    }
+
+    let steps_up = folder.components().count() - shared;
+
+    Some(
+        std::iter::repeat_n(Component::ParentDir, steps_up)
+            .chain(path.components().skip(shared))
+            .collect(),
+    )
 }
 
 /// The file name without any of `extensions`, so `comic.sbf.toml` becomes `comic`.
@@ -133,7 +204,7 @@ pub fn project_stem(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sbf::{FontResource, PreviewBackground};
+    use crate::sbf::{ExportOutput, FontResource, PreviewBackground};
     use crate::test_support::{sample_font, sample_project};
 
     #[test]
@@ -178,6 +249,39 @@ mod tests {
             );
             assert_eq!(format.read(&path).unwrap(), project);
         }
+    }
+
+    #[test]
+    fn keeps_outputs_beside_the_project_relative_to_it() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("fonts")).unwrap();
+        let path = folder.path().join("fonts/date.sbf.toml");
+        let mut project = sample_project();
+        project.export_outputs = vec![ExportOutput {
+            path: folder
+                .path()
+                .join("resources/fonts/date")
+                .to_string_lossy()
+                .into_owned(),
+            font_id: "Date".to_owned(),
+        }];
+
+        ProjectFormat::Readable.write(&project, &path).unwrap();
+
+        let stored = readable::read(&path).unwrap();
+
+        assert_eq!(
+            Path::new(&stored.export_outputs[0].path),
+            Path::new("../resources/fonts/date")
+        );
+        assert_eq!(
+            ProjectFormat::Readable.read(&path).unwrap().export_outputs,
+            project.export_outputs
+        );
+        assert_eq!(
+            relative_path(Path::new("resources/fonts/date"), Path::new("fonts")),
+            Some(PathBuf::from("../resources/fonts/date"))
+        );
     }
 
     #[test]

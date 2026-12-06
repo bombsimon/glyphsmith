@@ -4,6 +4,7 @@ mod color_field;
 mod command_line_tool;
 mod device_art;
 mod document;
+mod export_outputs;
 mod font_names;
 mod font_panel;
 mod font_picker;
