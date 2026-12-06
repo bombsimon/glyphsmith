@@ -228,10 +228,10 @@ rotation = 90           # clockwise, in quarter turns
 y_offset = -1
 ```
 
-The studio does the same from the glyph panel with **Draw from another
-font**, where the icon can also be mirrored and turned. To give other glyphs the same
-settings, copy and paste them between glyphs, or type the characters under
-**Use for Other Glyphs**, like `!@#$%^&*`, and click **Apply**.
+The studio does the same from the glyph panel with **Draw from another font**,
+where the icon can also be mirrored and turned. To give other glyphs the same
+settings, copy and paste them between glyphs, or type the characters under **Use
+for Other Glyphs**, like `!@#$%^&*`, and click **Apply**.
 
 ## Garmin Connect IQ
 
