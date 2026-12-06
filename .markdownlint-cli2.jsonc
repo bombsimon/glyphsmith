@@ -1,0 +1,8 @@
+{
+  "config": {
+    // Tables can't be wrapped, so only enforce line length on prose
+    "MD013": {
+      "tables": false
+    }
+  }
+}
