@@ -36,11 +36,11 @@ Try the [examples] to see it in action.
 
 ## Targets
 
-| Target | Files | Page |
-| --- | --- | --- |
-| Garmin Connect IQ | `name.fnt`, `name.png` | White on opaque black |
-| BMFont | `name.fnt`, `name.png` | White on transparent |
-| Playdate | `name.fnt`, `name-table-W-H.png` | 1-bit black on transparent |
+| Target            | Files                            | Page                       |
+| ----------------- | -------------------------------- | -------------------------- |
+| Garmin Connect IQ | `name.fnt`, `name.png`           | White on opaque black      |
+| BMFont            | `name.fnt`, `name.png`           | White on transparent       |
+| Playdate          | `name.fnt`, `name-table-W-H.png` | 1-bit black on transparent |
 
 Pick the target in the studio's font panel or with `--target connect-iq`,
 `--target bmfont` or `--target playdate`. Picking a screen in the preview sets
@@ -51,11 +51,11 @@ BMFont. The target is saved with the project, so opening a project keeps it.
 
 Download the app from the [releases] page:
 
-| System                  | Download                                     |
-| ----------------------- | -------------------------------------------- |
-| macOS (Apple silicon)   | `.dmg`, then drag Glyphsmith to Applications |
-| Windows                 | `-setup.exe`                                 |
-| Debian, Ubuntu and kin  | `.deb`                                       |
+| System                 | Download                                     |
+| ---------------------- | -------------------------------------------- |
+| macOS (Apple silicon)  | `.dmg`, then drag Glyphsmith to Applications |
+| Windows                | `-setup.exe`                                 |
+| Debian, Ubuntu and kin | `.deb`                                       |
 
 On other Linux distributions, [build it](#building) yourself.
 
@@ -163,14 +163,34 @@ screen. **Designed for** shows the screen the sizes are for, which the project
 opens on. To make another watch the default, preview on it, click **Design for
 This Screen** and save. Sizes are rescaled to it and rounded to whole pixels.
 
-To export every size at once, tick them under **Other sizes** in the Export
-section. The list has every screen size among your devices. The ticks are
-saved with the project, and `gsmith build` exports the same sizes unless you
-pass `--screen`. Export to `resources/fonts/time.fnt` and each size goes into
-its own Connect IQ resource folder, created when missing:
+### Exporting every size at once
+
+A project can list the other screens it's exported for. In the studio, tick
+them under **Other sizes** in the Export section, which lists every screen
+size among your devices. On the command line, name each screen as its Connect
+IQ resource folder does, shape first, and save them with the project:
+
+```sh
+gsmith build time.sbf --reference-screen 454 \
+  --export-screen round-260x260 --export-screen round-390x390 \
+  --export-screen semiround-215x180 \
+  --output resources/fonts/time --save-project time.sbf
+```
+
+The shapes are `round`, `semiround`, `semioctagon` and `rectangle`. Passing
+`--export-screen` replaces the project's list rather than adding to it. Once
+the sizes are saved, from either place, rebuilding exports all of them:
+
+```sh
+gsmith build time.sbf --output resources/fonts/time
+```
+
+Pass `--screen` instead to build a single size and skip the list. Each size
+goes into its own Connect IQ resource folder beside `resources`, created when
+missing:
 
 ```text
-resources/fonts/time.fnt                   the previewed size
+resources/fonts/time.fnt                   the size it was designed for
 resources-round-260x260/fonts/time.fnt
 resources-round-390x390/fonts/time.fnt
 resources-semiround-215x180/fonts/time.fnt

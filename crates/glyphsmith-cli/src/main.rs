@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use glyphsmith_core::bmfont::BitmapFontBuilder;
+use glyphsmith_core::device::ScreenShape;
 use glyphsmith_core::export::{self, Export, export_all, export_font};
 use glyphsmith_core::project::new_project;
 use glyphsmith_core::project_file::{ProjectFormat, stem_without};
@@ -60,8 +61,12 @@ struct BuildArguments {
     reference_screen: Option<ReferenceScreen>,
     /// Build for another screen, like `260` or `400x240`, scaling from the reference screen,
     /// instead of the screens the project is exported for.
-    #[arg(long, value_parser = parse_screen)]
+    #[arg(long, value_parser = parse_screen, conflicts_with = "export_screens")]
     screen: Option<ReferenceScreen>,
+    /// Also export for this screen, like `round-260x260`, into its Connect IQ resource folder.
+    /// Repeat for more screens. Replaces the screens the project is exported for.
+    #[arg(long = "export-screen", value_parser = parse_export_screen)]
+    export_screens: Vec<ReferenceScreen>,
     /// The resource id for a new entry in an existing `fonts.xml` next to the output.
     /// Defaults to the output name in PascalCase.
     #[arg(long)]
@@ -87,6 +92,29 @@ fn parse_screen(size: &str) -> Result<ReferenceScreen, String> {
     Ok(ReferenceScreen::of_size(side(width)?, side(height)?))
 }
 
+/// Reads a screen named like its Connect IQ resource folder, such as `semiround-215x180`, since
+/// the shape is part of the folder the font goes into.
+fn parse_export_screen(name: &str) -> Result<ReferenceScreen, String> {
+    const SHAPES: [ScreenShape; 4] = [
+        ScreenShape::Round,
+        ScreenShape::SemiRound,
+        ScreenShape::SemiOctagon,
+        ScreenShape::Rectangle,
+    ];
+    let (qualifier, size) = name.split_once('-').unwrap_or_default();
+    let shape = SHAPES
+        .into_iter()
+        .find(|shape| shape.resource_qualifier() == qualifier)
+        .ok_or_else(|| {
+            format!("{name:?} is not a screen like round-260x260, semiround-215x180 or rectangle-240x400")
+        })?;
+
+    Ok(ReferenceScreen {
+        shape: shape.sdk_name().to_owned(),
+        ..parse_screen(size)?
+    })
+}
+
 fn parse_target(name: &str) -> Result<ExportTarget, String> {
     ExportTarget::parse(name).ok_or_else(|| {
         let names: Vec<&str> = ExportTarget::ALL
@@ -108,6 +136,10 @@ impl BuildArguments {
 
         if let Some(target) = self.target {
             target.set_on(&mut project);
+        }
+
+        if !self.export_screens.is_empty() {
+            project.export_screens = self.export_screens.clone();
         }
 
         Ok(project)
@@ -336,6 +368,15 @@ mod tests {
         );
         assert!(parse_screen("0").is_err());
         assert!(parse_screen("wide").is_err());
+    }
+
+    #[test]
+    fn parses_export_screens_with_their_shape() {
+        assert_eq!(
+            parse_export_screen("semiround-215x180").unwrap().shape,
+            "semi-round"
+        );
+        assert!(parse_export_screen("260x260").is_err());
     }
 
     #[test]
