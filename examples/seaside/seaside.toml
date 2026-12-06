@@ -9,7 +9,7 @@ color = "#ffffff"
 spacing = 1
 
 # The design size goes in `output`, the fallback for every watch without its own folder,
-# unless the preset has its own folder.
+# unless the preset says `fallback = false`.
 
 [screens.large]
 design = "round-454x454"
