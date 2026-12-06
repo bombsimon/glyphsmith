@@ -274,10 +274,14 @@ mod tests {
             Path::new(&stored.export_outputs[0].path),
             Path::new("../resources/fonts/date")
         );
+        let read_back = ProjectFormat::Readable.read(&path).unwrap();
+
+        // Compared as paths since Windows reads back `\` where the original mixed in `/`.
         assert_eq!(
-            ProjectFormat::Readable.read(&path).unwrap().export_outputs,
-            project.export_outputs
+            Path::new(&read_back.export_outputs[0].path),
+            Path::new(&project.export_outputs[0].path)
         );
+        assert_eq!(read_back.export_outputs[0].font_id, "Date");
         assert_eq!(
             relative_path(Path::new("resources/fonts/date"), Path::new("fonts")),
             Some(PathBuf::from("../resources/fonts/date"))
