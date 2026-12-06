@@ -23,14 +23,17 @@ any game engine that reads BMFont.
 - **Studio app** (`glyphsmith`): pick a font, size, characters and stroke,
   and see the result on a watch from your Connect IQ SDK, a Playdate or a
   screen of any size, with your own text dragged into place.
-- **Command line** (`gsmith`): regenerate fonts from saved settings, for example
-  after adding a character or for another screen size.
-- **snowb-bmf compatible**: settings are stored as [snowb-bmf] `.sbf` files,
-  so projects open in both tools. A readable TOML form is also available.
+- **One project per watch face**: a readable TOML file holds every font a face
+  loads, the screens they're built for and a mockup of the face, easy to diff
+  and for an agent to change.
+- **Command line** (`gsmith`): build every font of a project with one command,
+  for example after adding a character.
+- **Every screen size**: sizes follow the screen, so one font builds matching
+  fonts for each device, each in its Connect IQ resource folder.
 - **Icons in the same font**: replace any character with a glyph from
   another font, such as a Font Awesome heart under `#`.
-- **Every screen size**: sizes can follow the screen, so one project builds
-  matching fonts for each device.
+- **snowb-bmf compatible**: import [snowb-bmf] `.sbf` projects, and export
+  fonts as them.
 
 Try the [examples] to see it in action.
 
@@ -42,10 +45,9 @@ Try the [examples] to see it in action.
 | BMFont            | `name.fnt`, `name.png`           | White on transparent       |
 | Playdate          | `name.fnt`, `name-table-W-H.png` | 1-bit black on transparent |
 
-Pick the target in the studio's font panel or with `--target connect-iq`,
-`--target bmfont` or `--target playdate`. Picking a screen in the preview sets
-it too: the Playdate to Playdate, a watch to Connect IQ and a custom size to
-BMFont. The target is saved with the project, so opening a project keeps it.
+A project names its target with `target = "connect-iq"`, `"bmfont"` or
+`"playdate"`, and Connect IQ when it doesn't. The studio sets it under
+**Project** in the sidebar.
 
 ## Installing
 
@@ -93,176 +95,163 @@ cargo packager --release --packages glyphsmith
 They end up in `target/packages`. Pushing a tag like `v0.2.0` builds them for
 every system and drafts a GitHub release with them.
 
-## Studio
+## Projects
 
-```sh
-glyphsmith                    # start with an empty project
-glyphsmith heart_rate.sbf     # open a project
+A project is one TOML file describing the fonts a watch face loads. You edit
+fonts, and Glyphsmith works out which file each watch gets. This is most of
+[`examples/face.toml`](examples/face.toml):
+
+```toml
+output = "resources/fonts"
+
+[screens.watch]
+design = "round-454x454"
+sizes = ["round-260x260", "round-416x416"]
+
+[defaults]
+screens = "watch"
+sources = [{ file = "fonts/ComicRelief-Regular.ttf" }]
+spacing = 1
+
+[fonts.time]
+text = "0123456789:"
+size = 110
+stroke = { width = 8, placement = "center" }
+
+[fonts.heart_rate]
+sources = [
+  { file = "fonts/ComicRelief-Regular.ttf" },
+  { file = "fonts/FontAwesome7Free-Solid-900.otf" },
+]
+text = "0123456789-#"
+size = 34
+
+[fonts.heart_rate.glyphs.heart]
+characters = "#"
+font = "FontAwesome7Free-Solid-900"
+letters = "U+F004"
+scale = 0.85
+y_offset = -1
+
+[[preview]]
+font = "Time"
+text = "10:42"
+x = 0.5
+y = 0.45
 ```
 
-- **Toolbar**: pick the screen to preview on, zoom, and export.
-- **Sidebar** (left): where devices come from and the background, the texts
-  on the screen, every glyph, and the exported page.
-- **Preview** (middle): drag texts around the screen.
-- **Inspector** (right): the font, the selected glyph or the selected text.
-  Font sets the target, fonts, size, characters, stroke and spacing. The
-  first font is the main font, the rest are fallbacks or icon sources.
-  Installed fonts are picked by family and switched with a Style menu, and
-  variable fonts get a slider for each axis, such as weight. Glyph
-  nudges a glyph or draws it from another font. Selecting something shows it.
-- **File** menu: New, Open, Save, Save As (the readable `.toml` form), Save as
-  snowb Project (`.sbf`) and Export, which writes the target's files. Save
-  keeps the format of the file you opened.
-- **View** menu: zoom, and an Appearance choice of System, Light or Dark.
+- `[screens.<name>]` presets name the screen sizes are chosen for, the other
+  sizes scaled from it, and with `fallback = false` that the design size
+  goes in its screen's own folder, not the fallback other watches load. A preset can `include`
+  others. Screens are written like their folders, `round-454x454`, or as an
+  SDK device id like `fr965`.
+- Each `[fonts.<name>]` writes `<output>/<name>.fnt`, declared in `fonts.xml`
+  as `<Name>` in PascalCase, unless `outputs` lists other files, like
+  `outputs = ["date", { file = "date_large", id = "DateLarge" }]`.
+- Settings a font leaves out come from the font it `extends`, then
+  `[defaults]`. Tables like `stroke` merge key by key. `outputs` is never
+  taken from a base, so a variant writes its own file instead of its base's.
+- `[fonts.<name>.glyphs.<group>]` gives a group of characters the same
+  nudges, and can draw them from another source font, one `letters`
+  character each, scaled, mirrored and turned. `source = false` draws them
+  from the font itself again, where a base drew them from another.
+- `[[preview]]` texts, `background = { color, image }` and
+  `preview_device = "fr965"` set up the face the studio previews.
 
-## Command line
+See [`examples/seaside/seaside.toml`](examples/seaside/seaside.toml) for a
+whole face with variants for small watches, and [DESIGN.md] for every key.
 
-Build a font from flags, the way you would with `fontbm`:
+Building refuses two fonts writing the same file, and a font id with nothing
+in the plain `resources` folder, which watches without a folder of their own
+fall back to. The studio shows these in its status bar.
 
-```sh
-gsmith build --font-file ComicRelief-Regular.ttf --font-size 110 \
-  --chars 48-58 --output comic_relief_time
-```
+### Every screen size
 
-This writes `comic_relief_time.fnt` and `comic_relief_time.png`. Add
-`--save-project comic_relief_time.sbf` to keep the settings, then rebuild
-from them, overriding any setting with a flag:
-
-```sh
-gsmith build comic_relief_time.sbf --font-size 80 --output comic_relief_small
-gsmith build comic_relief_time.sbf --text "0123456789:%"
-```
-
-Convert between `.sbf` and the readable form, and inspect a project:
-
-```sh
-gsmith convert heart_rate.sbf heart_rate.sbf.toml
-gsmith info heart_rate.sbf
-```
-
-A `.sbf` holds its fonts, so it's the file to share or open in snowb. The
-readable form only refers to them, as a font file relative to the project or
-an installed font by its PostScript name, and fonts are never copied next to
-it. A font that can't be found is listed as missing, and an installed
-sans-serif stands in for it until it's back.
-
-### Several screen sizes
-
-Tell a project which screen its sizes were chosen for, and build it for any
-other screen. The font size, stroke and glyph nudges scale by the screens'
+Each size goes into its own Connect IQ resource folder beside `resources`,
+created when missing. Font size, stroke and nudges scale by the screens'
 shorter sides and are rounded to whole pixels:
-
-```sh
-gsmith build time.sbf --reference-screen 454 --save-project time.sbf
-gsmith build time.sbf --screen 260 --output resources-round-260x260/time
-gsmith build time.sbf --screen 400x240 --target playdate --output time
-```
-
-In the studio, tick **Scale with screen** to set the size as a share of the
-screen. **Designed for** shows the screen the sizes are for, which the project
-opens on. To make another watch the default, preview on it, click **Design for
-This Screen** and save. Sizes are rescaled to it and rounded to whole pixels.
-
-### Exporting every size at once
-
-A project can list the other screens it's exported for. In the studio, tick
-them under **Other sizes** in the Export section, which lists every screen
-size among your devices. On the command line, name each screen as its Connect
-IQ resource folder does, shape first, and save them with the project:
-
-```sh
-gsmith build time.sbf --reference-screen 454 \
-  --export-screen round-260x260 --export-screen round-390x390 \
-  --export-screen semiround-215x180 \
-  --output resources/fonts/time --save-project time.sbf
-```
-
-The shapes are `round`, `semiround`, `semioctagon` and `rectangle`. Passing
-`--export-screen` replaces the project's list rather than adding to it. Once
-the sizes are saved, from either place, rebuilding exports all of them:
-
-```sh
-gsmith build time.sbf --output resources/fonts/time
-```
-
-Pass `--screen` instead to build a single size and skip the list. Each size
-goes into its own Connect IQ resource folder beside `resources`, created when
-missing:
 
 ```text
 resources/fonts/time.fnt                   the size it was designed for
 resources-round-260x260/fonts/time.fnt
-resources-round-390x390/fonts/time.fnt
-resources-semiround-215x180/fonts/time.fnt
+resources-round-416x416/fonts/time.fnt
 ```
 
-Outside a `resources` folder, the size folders are made next to the font.
 Connect IQ picks the font from the folder matching each device's screen, so
-declare it with the same id in each folder's `fonts.xml` once. Exports then
-keep each declaration up to date. A size you don't need can be unticked, and
-its folder deleted.
+declare it with the same id in each folder's `fonts.xml` once. Builds then
+keep each declaration up to date.
 
-### Saving where a project exports
-
-A project can also remember where it exports to, so building it needs no
-flags. Each output is a path without extension, with an optional font id for
-`fonts.xml`. One project can export under several names, for a watch face that
-loads the same font under two ids:
+## Studio
 
 ```sh
-gsmith build fonts/date_small.toml --reference-screen round-240x240 \
-  --export-output resources/fonts/date=Date \
-  --export-output resources/fonts/date_large=DateLarge \
-  --design-size-in-screen-folder --save-project fonts/date_small.toml
-gsmith build fonts/date_small.toml
+glyphsmith                    # start a new project
+glyphsmith face.toml          # open a project
 ```
 
-Outputs are saved relative to the project file. `--output` and `--font-id`
-still build a single output instead, so existing commands keep working.
+- **Toolbar**: pick the watch to preview on, zoom, and **Export**, which
+  builds every font like `gsmith build`.
+- **Font tabs**: one per font. Right-click a tab to rename, duplicate, add a
+  variant extending it, copy another font's settings or remove it, or
+  double-click it to rename. **+** adds a font with the sources and screens
+  of the one being edited. Tabs show `date_small` as "Date small", and a new
+  name is written back the same way.
+- **Sidebar** (left): the format every font is built for, where devices come
+  from and the background, the texts on the face, every glyph, and the
+  exported page.
+- **Preview** (middle): the whole face, each text drawn in the font the
+  previewed watch would load under its id. Drag texts into place.
+- **Inspector** (right): the font, the selected glyph or the selected text.
+  A dot marks a setting the font sets itself, and hovering a setting's name
+  says where an inherited one comes from. Right-click to reset it. A glyph
+  says which glyph group an edit goes into.
+- **File** menu: New, Open, Save, Save As, Import snowb Projects…, Export,
+  and Export as snowb Projects….
+- **View** menu: zoom, and an Appearance choice of System, Light or Dark.
 
-By default the design size goes in the folder an output names, here
-`resources/fonts`, as the fallback for every other screen.
-`--design-size-in-screen-folder` writes it into the design screen's own
-folder instead, here `resources-round-240x240/fonts`. That needs the design
-screen's shape, which `--reference-screen round-240x240` gives. Projects
-designed for different screens can then share `resources/fonts/date`, each
-landing in its own folder.
+An edit only writes the setting it changed, into the font's own table, so
+comments and what each font extends stay as they are.
 
-In the studio, both are in the Export section: **Add…** under **Outputs**
-adds a place to export to, and **Design size** picks **Output folder** or
-**Screen folder**. With outputs saved, **Export** writes them all without
-asking where.
+## Command line
+
+```sh
+gsmith build face.toml                      # every font, for every screen
+gsmith info face.toml                       # fonts, ids and screens
+gsmith import clock.sbf date.sbf -o face.toml
+gsmith export face.toml -o snowb            # each font as a .sbf
+```
+
+Import makes a font of each `.sbf`, writes embedded fonts next to the project
+and says what a project can't hold, like gradients and shadows. Export writes
+each font at its design size, which snowb opens as designed.
+
+A font file is found relative to the project, and an installed font by its
+PostScript name. A font that can't be found is listed as missing, and an
+installed sans-serif stands in for it until it's back.
 
 ### Patching in an icon
 
-In the readable form, add the icon font to `fonts` and point a glyph at the
-character to draw:
+Add the icon font to the font's `sources` and draw a character from it with a
+glyph group:
 
 ```toml
-[[fonts]]
-installed = "ComicRelief"
-
-[[fonts]]
-file = "fa-solid-900.ttf"
-
-[project]
+[fonts.heart_rate]
+sources = [{ installed = "ComicRelief" }, { file = "fa-solid-900.ttf" }]
 text = "0123456789-#"
 
-[project.glyphs."#".source]
-font_index = 1          # fa-solid-900.ttf
-letter = "U+F004"       # the heart
+[fonts.heart_rate.glyphs.heart]
+characters = "#"
+font = "fa-solid-900"   # the source, by file or installed name
+letters = "U+F004"      # the heart
 scale = 0.85            # relative to the font size
 flip_horizontal = true  # mirror it, also flip_vertical
 rotation = 90           # clockwise, in quarter turns
-
-[project.glyphs."#".adjust_metric]
 y_offset = -1
 ```
 
 The studio does the same from the glyph panel with **Draw from another font**,
 where the icon can also be mirrored and turned. To give other glyphs the same
-settings, copy and paste them between glyphs, or type the characters under **Use
-for Other Glyphs**, like `!@#$%^&*`, and click **Apply**.
+settings, copy and paste them between glyphs, or type the characters under
+**Use for Other Glyphs**, like `!@#$%^&*`, and click **Apply**.
 
 ## Garmin Connect IQ
 
@@ -285,8 +274,8 @@ the characters it contains:
 When a `fonts.xml` is already in the folder you build or export to, it is
 kept up to date. A `<font>` with the same file gets the new `filter`, and a new
 font is added with an id made from its file name, `heart_rate.fnt` becoming
-`HeartRate`. Pass `--font-id` to `gsmith build` to choose the id instead.
-Comments and formatting in the file are kept.
+`HeartRate`. `outputs` chooses another id. Comments and formatting in the
+file are kept.
 
 Connect IQ bitmap fonts have a single colour, set with `dc.setColor` when
 drawing. For a differently coloured outline, export a second font with a
@@ -297,9 +286,14 @@ stroke and the same metrics and draw it underneath.
 Playdate fonts are 1-bit, so every pixel is either ink or empty. Build into
 your game's `source` folder and load the font by its name:
 
-```sh
-gsmith build time.sbf --target playdate --screen 400x240 \
-  --output source/fonts/time
+```toml
+target = "playdate"
+output = "source/fonts"
+
+[fonts.time]
+sources = [{ installed = "ComicRelief" }]
+text = "0123456789:"
+size = 32
 ```
 
 ```lua
@@ -330,10 +324,10 @@ See [DESIGN.md] for how it works and how it's structured.
 
 ## Thanks
 
-A big thank you to [snowb-bmf]. Glyphsmith's project format is snowb-bmf's
-`.sbf` format, built on its protobuf schema, and its rendering follows
-snowb-bmf's so fonts come out the same in both tools. Without that groundwork
-there would be no shared format to build on.
+A big thank you to [snowb-bmf]. Glyphsmith builds each font as a snowb-bmf
+project, on its protobuf schema, and its rendering follows snowb-bmf's so fonts
+come out the same in both tools. Without that groundwork there would be no
+shared format to import and export.
 
 ## License
 

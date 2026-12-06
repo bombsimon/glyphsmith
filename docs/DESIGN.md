@@ -10,20 +10,24 @@ from saved settings.
   `glyphsmith-core` and are shared by the CLI and the GUI, so both always
   produce the same output.
 - **egui** for the GUI.
-- **snowb-bmf `.sbf` is the settings format.** We read every released
-  version (1.0.0 to 1.3.0) and write 1.3.0. Files we write decode identically
-  with snowb's own protobuf code. A readable TOML form (`*.sbf.toml`) mirrors
-  the project, with embedded fonts written as files next to it.
+- **A project is one TOML file describing the fonts a watch face loads.**
+  You edit fonts, and Glyphsmith works out which file each watch gets. It's
+  the only document format: readable, diffable and easy for an agent to
+  change. See [Projects](#projects).
+- **snowb-bmf `.sbf` is imported and exported, never edited.** We read every
+  released version (1.0.0 to 1.3.0) and write 1.3.0. Files we write decode
+  identically with snowb's own protobuf code. Internally a font is built as
+  an `sbf::Project`, so rendering and export share snowb's model.
 - **The preview never runs a compiler or simulator.** It draws the exported
   page onto the screen, which is what the device does with a bitmap font.
-- **The export target is explicit.** It's saved with the project and never
-  inferred from a screen's size. Picking a screen in the studio sets it: the
-  Playdate to Playdate, watches to Connect IQ and a custom size to BMFont.
+- **The export target is explicit.** A project names it with `target`, and
+  it's never inferred from a screen's size.
 
 ## Crates
 
 - `glyphsmith-core`
-  - `sbf`: the format, legacy upgrades and the readable form
+  - `font_set`: projects, editing them and importing and exporting `.sbf`
+  - `sbf`: the format and legacy upgrades
   - `render`, `pack`, `bmfont`: rasterising, packing and BMFont export
   - `target`, `playdate`: export targets and the Playdate font format
   - `export`: writing fonts, and the folders other screen sizes go in
@@ -32,9 +36,115 @@ from saved settings.
   - `fonts_xml`: declaring built fonts in a Connect IQ `fonts.xml`
   - `device`: the Connect IQ SDK device catalog and generic screens
   - `font_file`, `installed_fonts`: system fonts and font collections
-- `glyphsmith-cli`: the `gsmith` binary with `convert`, `info` and `build`
+- `glyphsmith-cli`: the `gsmith` binary with `build`, `info`, `import` and
+  `export`
 - `glyphsmith`: the `glyphsmith` app with font settings, a screen preview
   with draggable text, the page view and glyph patching
+
+## Projects
+
+A project lists fonts by name, each turned into one or more `.fnt` files.
+Settings a font doesn't list come from the font it `extends`, then
+`[defaults]`, then Glyphsmith's own defaults, so a variant only lists what it
+changes. One file holds every font, so a face's fonts are built with one
+command and previewed together.
+
+```toml
+output = "resources/fonts"      # where fonts go, relative to the file
+target = "connect-iq"           # or "bmfont" or "playdate"
+preview_device = "fr965"        # the watch the studio previews on
+background = { color = "#102030", image = "art/face.png" }
+
+[defaults]                      # under every font
+sources = [{ installed = "Oswald-Regular" }]
+spacing = 2
+
+[screens.large]                 # a preset fonts pick by name
+design = "round-454x454"        # the screen sizes are chosen for
+sizes = ["round-390x390", "fr965"]
+include = ["other_preset"]      # optional: its sizes too
+
+[screens.small]
+design = "round-240x240"
+fallback = false                # design size in its own folder, not the fallback
+sizes = ["semiround-215x180"]
+
+[fonts.date]
+screens = "large"               # or { use = "large", design = "…", fallback = … }
+text = "0123456789MONTUE"
+size = 24
+
+[fonts.date.glyphs.colon]       # a named group of characters
+characters = ":"
+y_offset = 4
+
+[fonts.date_small]
+extends = "date"                # takes every setting but outputs
+screens = "small"
+size = 17
+outputs = ["date", { file = "date_large", id = "DateLarge" }]
+
+[[preview]]                     # a text on the face mockup
+font = "Date"                   # a fonts.xml id
+text = "TUE 6"
+x = 0.5                         # share of the screen's width and height
+y = 0.7
+```
+
+A font's settings are `sources` (`{ installed = … }` or `{ file = … }`), `text`,
+`size`, `line_height`, `sharpness`, `color`, `stroke` (`{ color, width,
+placement }` or `false`), `spacing`, `padding`, `x_offset`, `y_offset`,
+`x_advance`, `variations` and `glyphs`. A glyph group has `characters`
+(defaulting to its name when that's one character), offsets, and optionally
+`font` and `letters` to draw from another source, one letter per character.
+`source = false` draws them from the font itself again. Groups apply in
+order, so a later one wins.
+
+A font writes `<output>/<name>.fnt`, declared in `fonts.xml` under its name in
+PascalCase, unless `outputs` names other files or ids. `outputs` is never
+inherited, so a variant writes its own file instead of over its base's. Building refuses two fonts writing the same file, and an id with no
+font in the plain output folder, which watches without a folder of their own
+fall back to. The studio shows these as problems instead of refusing to open.
+
+Screens are written like their resource folders, `round-454x454`, or as an
+SDK device id. A BMFont or Playdate font needs no `screens`: it's built once,
+at its size.
+
+### Editing
+
+The file is the source of truth, kept as a `toml_edit` document so comments
+and order survive. Core reads each font as typed settings where every value
+is either set in that font or inherited, and knows where an inherited value
+comes from. The studio edits those settings directly:
+
+- Changing a value writes that key into the font's own table. Resetting it
+  removes the key, and the inherited value shows again.
+- Every setting shows whether it's the font's own and where an inherited one
+  comes from.
+- A glyph in a group edits that group. Editing a glyph that isn't in one
+  makes a group named after the character.
+- A font is turned into an `sbf::Project` only to render, build and export.
+
+So a setting the file can't hold has no control in the studio, and an edit
+can't be lost on the way back to the file.
+
+Fonts are added, duplicated, extended, renamed and removed from their tabs.
+A tab shows `date_small` as "Date small", and a typed name becomes a key the
+same way. Renaming keeps the font's outputs, so the face finds it under the
+same id.
+
+What helps while editing but doesn't describe the face, like a grid,
+snapping and centre lines, is a studio preference and never in the file.
+
+### Import and export
+
+**Import** turns `.sbf` files into fonts of a project, one font per file.
+Embedded font files are written next to the project and listed as `sources`.
+Settings the format can't hold, like gradients, shadows and page layout, are
+dropped and listed.
+
+**Export** writes one `.sbf` per font at its design size, which snowb opens
+as designed.
 
 ## The .sbf format
 
@@ -52,14 +162,7 @@ altered the wire encoding and are rewritten before decoding:
 snowb's default-filling migrations are then applied.
 
 snowb loads its glyph list exactly as stored, so every character of the
-project's text gets a complete glyph entry in memory and in `.sbf` files. The
-readable form only lists glyphs that have a setting and fills the rest back
-in when read.
-
-The readable form leaves out zeros, `false`, empty text and empty tables,
-which protobuf doesn't store either. Saving over an existing file keeps its
-leading comment, and fonts it lists that haven't changed stay where they are,
-so a hand-written project only changes where its settings did.
+project's text gets a complete glyph entry in memory and in `.sbf` files.
 
 ### Extensions
 
@@ -77,13 +180,12 @@ them when saving.
   `custom` and `playdate` apart. Building for another screen scales the size,
   stroke, shadows, glyph nudges and kerning by the ratio of the shorter sides
   and rounds them, keeping strokes at least 1px. `size` stays the value at the
-  reference screen, so snowb shows it as designed. The project opens on this
-  screen, and the studio's **Design for This Screen** moves it to the
-  previewed one.
+  reference screen, so snowb shows it as designed.
 - `Project.target` (1000): `connect-iq`, `bmfont` or `playdate`. Empty means
   Connect IQ, so projects without one stay as snowb wrote them.
-- `Project.exportScreens` (1001): other screens the font is exported for, by
-  shape and size, each scaled from the reference screen.
+- `Project.exportScreens` (1001), `exportOutputs` (1005) and
+  `designSizeInScreenFolder` (1006): where a font built from a project goes.
+  Only set while building, and cleared in exported `.sbf` files.
 
 ## Fonts
 

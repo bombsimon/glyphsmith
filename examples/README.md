@@ -1,19 +1,19 @@
 # Examples
 
-Projects in the readable form, built from the repository root:
+Projects built from the repository root:
 
 ```sh
-gsmith build examples/heart_rate.sbf.toml --screen 416
-gsmith build examples/time.sbf.toml --screen 260
-glyphsmith examples/heart_rate.sbf.toml
+gsmith build examples/face.toml
+glyphsmith examples/face.toml
 ```
 
-- `heart_rate.sbf.toml`: Comic Relief digits with the Font Awesome heart
-  (U+F004) drawn under `#`, so `"#72"` shows the heart before the number.
-- `time.sbf.toml`: large time digits with a rounded 8 px stroke.
-
-Both are designed for a 454 px screen and scale to the screen they are built
-for.
+- `face.toml`: large outlined time digits, and a heart rate in Comic Relief
+  with the Font Awesome heart (U+F004) drawn under `#`, so `"#72"` shows the
+  heart before the number. Designed for a 454 px screen and scaled to two
+  others.
+- `seaside/seaside.toml`: every font of a whole watch face, with variants for
+  small watches. It needs Oswald, Font Awesome 7 Free Solid and Weather Icons
+  installed.
 
 ## Fonts
 

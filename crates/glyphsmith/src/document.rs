@@ -1,50 +1,164 @@
-//! The open project and reading and writing it to disk.
+//! The open project, the font being edited in it, and reading and writing it to disk.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use glyphsmith_core::project::new_project;
-use glyphsmith_core::project_file::{ProjectFormat, project_stem};
+use glyphsmith_core::device::DeviceCatalog;
+use glyphsmith_core::font_set::{FontSetDocument, SetFont, snowb};
+use glyphsmith_core::paths::project_stem;
 use glyphsmith_core::sbf::Project;
 
-const NEW_PROJECT_SIZE: i32 = 48;
-const NEW_PROJECT_TEXT: &str = "0123456789:";
+use crate::font_panel::FontEdit;
+
+/// A change to a whole font of the project, made to the one being edited.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FontChange {
+    Rename(String),
+    Duplicate,
+    /// Adds a font that takes this one's settings and changes some.
+    Extend,
+    /// Adds a font with the sources and screens of this one.
+    New,
+    Remove,
+    /// Takes the settings of the font at this place, keeping its own screens and outputs.
+    CopySettingsFrom(usize),
+}
 
 pub struct Document {
+    /// The font being edited, as the file builds it. Panels edit a copy of it.
     pub project: Project,
     /// Where the project was opened from or last saved to.
     pub path: Option<PathBuf>,
     pub has_unsaved_changes: bool,
+    pub file: FontSetDocument,
+    /// The font being edited, by its place in the file.
+    pub active: usize,
 }
 
 impl Document {
-    pub fn new() -> Self {
-        let project = new_project("Untitled", Vec::new(), NEW_PROJECT_SIZE, NEW_PROJECT_TEXT)
-            .expect("a project without fonts has no font to fail parsing");
+    pub fn new(catalog: &DeviceCatalog) -> Self {
+        Self::editing(FontSetDocument::untitled(catalog), None)
+    }
 
+    /// Opens a project, whose screens can be named by the devices in `catalog`.
+    pub fn open(path: &Path, catalog: &DeviceCatalog) -> Result<Self> {
+        let file = FontSetDocument::open(path, catalog)?;
+
+        Ok(Self::editing(file, Some(path.to_path_buf())))
+    }
+
+    /// Makes a project at `path` with a font for each `.sbf` file and opens it, returning what
+    /// the files held that the project couldn't.
+    pub fn import(
+        files: &[PathBuf],
+        path: &Path,
+        catalog: &DeviceCatalog,
+    ) -> Result<(Self, Vec<String>)> {
+        let folder = path.parent().unwrap_or(Path::new(""));
+        let imported = snowb::import(files, folder)?;
+        fs::write(path, &imported.text).with_context(|| format!("writing {}", path.display()))?;
+
+        Ok((Self::open(path, catalog)?, imported.dropped))
+    }
+
+    fn editing(file: FontSetDocument, path: Option<PathBuf>) -> Self {
         Self {
-            project,
-            path: None,
+            project: file.set().fonts[0].project.clone(),
+            path,
             has_unsaved_changes: false,
+            file,
+            active: 0,
         }
     }
 
-    /// Opens a `.sbf` file or its readable `.toml` form.
-    pub fn open(path: &Path) -> Result<Self> {
-        let mut project = Self::format(path)?.read(path)?;
-        // snowb files may lack entries for some characters, which the editor expects.
-        project.fill_glyph_entries();
-
-        Ok(Self {
-            project,
-            path: Some(path.to_path_buf()),
-            has_unsaved_changes: false,
-        })
+    /// The font being edited, with where its settings come from.
+    pub fn font(&self) -> &SetFont {
+        &self.file.set().fonts[self.active]
     }
 
-    /// Saves as readable TOML when the path ends in `.toml`, or as `.sbf` when it ends in that.
+    /// Edits another of the project's fonts.
+    pub fn select_font(&mut self, index: usize) {
+        if let Some(font) = self.file.set().fonts.get(index) {
+            self.active = index;
+            self.project = font.project.clone();
+        }
+    }
+
+    /// Writes the settings `edits` name, as `edited` has them, into the font being edited.
+    pub fn apply(&mut self, edits: &[FontEdit], edited: &Project) -> Result<()> {
+        let result = edits.iter().try_for_each(|edit| match edit {
+            FontEdit::Set(key) => {
+                let value = self.file.setting_of(edited, key)?;
+                self.file.set_setting(self.active, key, value)
+            }
+            FontEdit::Reset(key) => self.file.reset_setting(self.active, key),
+        });
+
+        self.stored(result.map_err(Into::into))
+    }
+
+    /// Writes every glyph `edited` changed into the font being edited.
+    pub fn apply_glyphs(&mut self, edited: &Project) -> Result<()> {
+        let changed: Vec<char> = edited
+            .glyphs
+            .iter()
+            .filter(|(letter, glyph)| self.project.glyphs.get(*letter) != Some(glyph))
+            .filter_map(|(letter, _)| letter.chars().next())
+            .collect();
+        let result = changed
+            .into_iter()
+            .try_for_each(|letter| self.file.set_glyph(self.active, letter, edited));
+
+        self.stored(result.map_err(Into::into))
+    }
+
+    /// Takes the font back as the file now builds it, which an edit that failed leaves as it
+    /// was.
+    fn stored(&mut self, result: Result<()>) -> Result<()> {
+        self.project = self.font().project.clone();
+        self.has_unsaved_changes |= result.is_ok();
+
+        result
+    }
+
+    /// Changes the font being edited as a whole, then edits the one it leaves to edit: the new
+    /// font, or the one before a removed one.
+    pub fn change_font(&mut self, change: FontChange) -> Result<()> {
+        let file = &mut self.file;
+        let name = file.set().fonts[self.active].name.clone();
+        let edited = match change {
+            FontChange::Rename(new_name) => file.rename_font(&name, &new_name)?,
+            FontChange::Duplicate => file.duplicate_font(&name)?,
+            FontChange::Extend => file.extend_font(&name)?,
+            FontChange::New => file.new_font(self.active)?,
+            FontChange::Remove => {
+                file.remove_font(&name)?;
+                let before = self.active.saturating_sub(1);
+
+                file.set().fonts[before].name.clone()
+            }
+            FontChange::CopySettingsFrom(from) => {
+                file.copy_settings(from, self.active)?;
+
+                name
+            }
+        };
+        let index = file
+            .set()
+            .fonts
+            .iter()
+            .position(|font| font.name == edited)
+            .unwrap_or_default();
+        self.has_unsaved_changes = true;
+        self.select_font(index);
+
+        Ok(())
+    }
+
+    /// Saves the project, with the paths in it changed to start from the new place.
     pub fn save_as(&mut self, path: &Path) -> Result<()> {
-        Self::format(path)?.write(&self.project, path)?;
+        self.file.save_as(path)?;
         self.path = Some(path.to_path_buf());
         self.has_unsaved_changes = false;
 
@@ -64,113 +178,121 @@ impl Document {
         }
     }
 
-    /// A file name for saving in `format`, from the project's name.
-    pub fn file_name_for(&self, format: ProjectFormat) -> String {
-        format!("{}.{}", self.export_stem(), extension(format))
-    }
-
-    /// A file name for exports, from the project's file without its extensions.
-    pub fn export_stem(&self) -> String {
-        self.path
+    /// A file name for saving, from the project's file or else `face.toml`.
+    pub fn file_name(&self) -> String {
+        let stem = self
+            .path
             .as_deref()
             .and_then(project_stem)
-            .unwrap_or_else(|| "font".to_owned())
-    }
+            .unwrap_or_else(|| "face".to_owned());
 
-    /// The format a path names, refusing others rather than guessing one.
-    fn format(path: &Path) -> Result<ProjectFormat> {
-        ProjectFormat::from_path(path).with_context(|| {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-
-            format!("{name} needs to end in .sbf or .toml")
-        })
+        format!("{stem}.toml")
     }
 }
 
-/// `path` ending in the extension of `format`, so the name the dialog returns can't pick another.
-///
-/// A readable name keeps what came before, like `comic.sbf.toml`, as the readable form is named.
-pub fn path_in_format(path: PathBuf, format: ProjectFormat) -> PathBuf {
-    if ProjectFormat::from_path(&path) == Some(format) {
-        return path;
-    }
-
-    match format {
-        ProjectFormat::Binary => path.with_extension(extension(format)),
-        ProjectFormat::Readable => {
-            let mut name = path.into_os_string();
-            name.push(".toml");
-
-            PathBuf::from(name)
-        }
-    }
-}
-
-fn extension(format: ProjectFormat) -> &'static str {
-    match format {
-        ProjectFormat::Binary => "sbf",
-        ProjectFormat::Readable => "toml",
+/// `path` ending in `.toml`, so the name a dialog returns is always a project.
+pub fn project_path(path: PathBuf) -> PathBuf {
+    if path
+        .extension()
+        .is_some_and(|extension| extension == "toml")
+    {
+        path
+    } else {
+        path.with_extension("toml")
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
-    use glyphsmith_core::sbf::FontResource;
-
     use super::*;
-    use crate::test_support::SAMPLE;
 
-    #[test]
-    fn saves_and_reopens_both_formats_clean() {
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("comic.sbf");
-        fs::write(&path, SAMPLE).unwrap();
-        let mut document = Document::open(&path).unwrap();
-        // A font added in the app knows its file, which the readable form refers to.
-        let font_path = folder.path().join("Comic.ttf");
-        let font = &mut document.project.font_mut().fonts[0];
-        fs::write(&font_path, &font.font).unwrap();
-        *font = FontResource::from_file(font.font.to_vec(), &font_path);
-        document.project.text.push('%');
-        document.project.fill_glyph_entries();
-        document.has_unsaved_changes = true;
+    const FACE: &str = "output = \"resources/fonts\"\n\n[screens.watch]\ndesign = \"round-454x454\"\n\n\
+                        [fonts.time]\nscreens = \"watch\"\ntext = \"0123\"\nsize = 80\n\n\
+                        [fonts.date]\nextends = \"time\"\nscreens = \"watch\"\nsize = 24\n";
 
-        for file_name in ["copy.sbf", "copy.sbf.toml"] {
-            let path = folder.path().join(file_name);
-            document.save_as(&path).unwrap();
+    fn document() -> Document {
+        let file =
+            FontSetDocument::from_text(FACE, PathBuf::new(), &DeviceCatalog::default()).unwrap();
 
-            assert_eq!(Document::open(&path).unwrap().project, document.project);
-            assert!(!document.has_unsaved_changes);
-            assert_eq!(document.title(), file_name);
-            assert_eq!(document.export_stem(), "copy");
-        }
-
-        assert!(document.save_as(&folder.path().join("copy.cfg")).is_err());
-        assert_eq!(document.file_name_for(ProjectFormat::Binary), "copy.sbf");
+        Document::editing(file, None)
     }
 
     #[test]
-    fn makes_saved_names_end_in_the_chosen_format() {
-        let readable = ProjectFormat::Readable;
-        let binary = ProjectFormat::Binary;
+    fn writes_only_the_settings_an_edit_names() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("face.toml");
+        let mut document = document();
+        document.select_font(1);
+        let mut edited = document.project.clone();
+        edited.font_mut().size = 30;
+        edited.font_mut().line_height = 2.0;
 
-        assert_eq!(
-            path_in_format("comic.sbf".into(), readable),
-            Path::new("comic.sbf.toml")
+        document.apply(&[FontEdit::Set("size")], &edited).unwrap();
+        document.save_as(&path).unwrap();
+
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(
+            saved.contains("size = 30") && !saved.contains("line_height"),
+            "{saved}"
+        );
+        assert_eq!(document.project.font().unwrap().size, 30);
+        assert!(!document.has_unsaved_changes);
+
+        document.apply(&[FontEdit::Reset("size")], &edited).unwrap();
+        assert_eq!(document.project.font().unwrap().size, 80);
+        assert_eq!(document.title(), "face.toml •");
+    }
+
+    #[test]
+    fn writes_the_glyphs_an_edit_changed() {
+        let mut document = document();
+        let mut edited = document.project.clone();
+        edited
+            .glyph_mut('1')
+            .adjust_metric
+            .get_or_insert_default()
+            .y_offset = 3;
+
+        document.apply_glyphs(&edited).unwrap();
+
+        assert!(
+            document.file.text().contains("[fonts.time.glyphs.1]"),
+            "{}",
+            document.file.text()
         );
         assert_eq!(
-            path_in_format("comic.toml".into(), readable),
-            Path::new("comic.toml")
+            document
+                .project
+                .glyph('1')
+                .unwrap()
+                .adjust_metric
+                .unwrap()
+                .y_offset,
+            3
         );
-        assert_eq!(
-            path_in_format("comic.toml".into(), binary),
-            Path::new("comic.sbf")
-        );
-        assert_eq!(
-            path_in_format("comic".into(), binary),
-            Path::new("comic.sbf")
-        );
+    }
+
+    #[test]
+    fn keeps_editing_the_font_a_change_leaves() {
+        let mut document = document();
+        let edited = |document: &Document| document.font().name.clone();
+
+        document.change_font(FontChange::Extend).unwrap();
+        assert_eq!(edited(&document), "time_variant");
+        document
+            .change_font(FontChange::Rename("Time small".to_owned()))
+            .unwrap();
+        assert_eq!(edited(&document), "time_small");
+        document.change_font(FontChange::Remove).unwrap();
+        assert_eq!(edited(&document), "time");
+        assert!(document.change_font(FontChange::Remove).is_err());
+        assert!(document.has_unsaved_changes);
+    }
+
+    #[test]
+    fn names_saved_projects_as_projects() {
+        assert_eq!(project_path("face".into()), Path::new("face.toml"));
+        assert_eq!(project_path("face.toml".into()), Path::new("face.toml"));
+        assert_eq!(document().file_name(), "face.toml");
     }
 }

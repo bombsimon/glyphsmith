@@ -9,13 +9,14 @@ use eframe::egui::{
 };
 use glyphsmith_core::bmfont::BitmapFont;
 use glyphsmith_core::device::{Device, DeviceCatalog, DeviceSource, ScreenShape, ScreenSize};
-use glyphsmith_core::sbf::{PreviewBackground, PreviewText, Project, ReferenceScreen};
-use glyphsmith_core::target::ExportTarget;
+use glyphsmith_core::font_set::Background;
+use glyphsmith_core::font_set::PreviewText as FaceText;
+use glyphsmith_core::sbf::ReferenceScreen;
 
 use crate::atlas::BuiltFont;
 use crate::color_field;
 use crate::device_art;
-use crate::text_input::{SearchKey, color_from_css, color_to_css};
+use crate::text_input::{SearchKey, color_from_css};
 use crate::theme;
 
 /// Space around the screen when a device has no artwork to frame it.
@@ -66,15 +67,6 @@ impl Justify {
         }
     }
 
-    /// How a project file writes the alignment, where empty is left.
-    fn saved_name(self) -> &'static str {
-        match self {
-            Self::Left => "",
-            Self::Center => "center",
-            Self::Right => "right",
-        }
-    }
-
     fn from_saved_name(name: &str) -> Self {
         match name {
             "center" => Self::Center,
@@ -94,6 +86,29 @@ pub struct TextLayer {
     pub justify: Justify,
     /// Centres the text on `y`, like `TEXT_JUSTIFY_VCENTER`.
     pub vertical_center: bool,
+    /// The `fonts.xml` id of the font it's drawn in, for projects holding several.
+    pub font: Option<String>,
+}
+
+/// The built fonts texts are drawn in.
+pub struct LayerFonts<'a> {
+    /// The font being edited, for texts that don't name one.
+    pub edited: Option<&'a BuiltFont>,
+    /// Fonts by `fonts.xml` id, built for the previewed screen.
+    pub by_id: &'a HashMap<String, BuiltFont>,
+    /// Every id texts can pick, empty when the project holds one font.
+    pub ids: &'a [String],
+    /// The id the font being edited exports under, which new texts are drawn in.
+    pub edited_id: Option<&'a str>,
+}
+
+impl<'a> LayerFonts<'a> {
+    fn of(&self, layer: &TextLayer) -> Option<&'a BuiltFont> {
+        match &layer.font {
+            Some(id) => self.by_id.get(id),
+            None => self.edited,
+        }
+    }
 }
 
 impl TextLayer {
@@ -113,37 +128,6 @@ impl TextLayer {
         };
 
         (left, top, width, height)
-    }
-
-    fn from_saved(saved: &PreviewText) -> Self {
-        Self {
-            text: saved.text.clone(),
-            x: saved.x,
-            y: saved.y,
-            color: color_from_css(&saved.color),
-            justify: Justify::from_saved_name(&saved.justify),
-            vertical_center: saved.vertical_center,
-        }
-    }
-
-    fn to_saved(&self) -> PreviewText {
-        PreviewText {
-            text: self.text.clone(),
-            x: self.x,
-            y: self.y,
-            color: color_to_css(self.color),
-            justify: self.justify.saved_name().to_owned(),
-            vertical_center: self.vertical_center,
-        }
-    }
-
-    /// Compares with a saved text without building one, as this is checked on every frame.
-    fn matches_saved(&self, saved: &PreviewText) -> bool {
-        self.text == saved.text
-            && (self.x, self.y) == (saved.x, saved.y)
-            && self.color == color_from_css(&saved.color)
-            && self.justify.saved_name() == saved.justify
-            && self.vertical_center == saved.vertical_center
     }
 
     /// Moves the text so its bounds sit in the middle of a screen, keeping its alignment.
@@ -322,6 +306,8 @@ pub struct DevicePreview {
     pub background_color: Color32,
     background_image: Option<BackgroundImage>,
     pub layers: Vec<TextLayer>,
+    /// The texts of a project holding several fonts as last loaded or taken, to tell edits.
+    loaded_face_texts: Vec<FaceText>,
     selected_layer: Option<usize>,
     dragged_layer: Option<usize>,
     /// The part of a drag that hasn't added up to a whole pixel yet.
@@ -335,8 +321,6 @@ pub struct DevicePreview {
     pub error: Option<String>,
     /// Something that doesn't stop the preview, like a background image that has gone missing.
     pub warning: Option<String>,
-    /// The export target for a screen the user just picked, for the app to apply.
-    picked_target: Option<ExportTarget>,
 }
 
 /// The device artwork, or a bare screen, and where the screen sits inside it.
@@ -371,6 +355,7 @@ impl DevicePreview {
             background_color: Color32::BLACK,
             background_image: None,
             layers: Vec::new(),
+            loaded_face_texts: Vec::new(),
             selected_layer: None,
             dragged_layer: None,
             drag_remainder: Vec2::ZERO,
@@ -380,7 +365,6 @@ impl DevicePreview {
             fit_to_view: true,
             error: None,
             warning: None,
-            picked_target: None,
         }
     }
 
@@ -438,9 +422,9 @@ impl DevicePreview {
         reference.device.is_empty() || reference.device == Device::CUSTOM_ID
     }
 
-    /// Every screen shape and size among the listed devices.
-    pub fn screen_sizes(&self) -> &[ScreenSize] {
-        &self.screen_sizes
+    /// The devices screens can be named by.
+    pub fn catalog(&self) -> &DeviceCatalog {
+        &self.catalog
     }
 
     /// Whether the screen a project was designed for is in the device list.
@@ -451,13 +435,7 @@ impl DevicePreview {
 
     /// Switches to a screen the user chose, which also chooses what the font is exported for.
     fn pick_device(&mut self, id: String) {
-        self.picked_target = Some(target_for_screen(&id));
         self.select_device(id);
-    }
-
-    /// The export target for the screen the user last picked, if it implies one.
-    pub fn take_picked_target(&mut self) -> Option<ExportTarget> {
-        self.picked_target.take()
     }
 
     /// Switches screen, moving colours still at the old screen's defaults to the new one's.
@@ -521,50 +499,71 @@ impl DevicePreview {
         self.device().map(Device::reference_screen)
     }
 
-    /// Replaces the layers with one centred line of `text`.
-    pub fn reset_layers(&mut self, text: &str) {
+    /// Shows the texts of a project holding several fonts, placed by their share of the screen.
+    pub fn load_face_texts(&mut self, texts: &[FaceText]) {
         let (width, height) = self.screen_size();
-        self.layers = vec![TextLayer {
-            text: text.to_owned(),
-            x: width as i32 / 2,
-            y: height as i32 / 2,
-            color: screen_colors(&self.device_id).1,
-            justify: Justify::Center,
-            vertical_center: true,
-        }];
-        self.selected_layer = Some(0);
+        let ink = screen_colors(&self.device_id).1;
+        self.layers = texts
+            .iter()
+            .map(|text| TextLayer {
+                text: text.text.clone(),
+                x: (text.x * width as f32).round() as i32,
+                y: (text.y * height as f32).round() as i32,
+                color: text.color.as_deref().map_or(ink, color_from_css),
+                justify: text
+                    .justify
+                    .as_deref()
+                    .map_or(Justify::Center, Justify::from_saved_name),
+                vertical_center: true,
+                font: Some(text.font.clone()),
+            })
+            .collect();
+        self.selected_layer = None;
+        self.loaded_face_texts = self.face_texts();
     }
 
-    /// Shows texts saved with a project.
-    pub fn load_texts(&mut self, texts: &[PreviewText]) {
-        self.layers = texts.iter().map(TextLayer::from_saved).collect();
-        self.selected_layer = (!self.layers.is_empty()).then_some(0);
+    /// The texts as a project holding several fonts saves them, when they changed since they
+    /// were loaded or last taken.
+    pub fn take_face_texts(&mut self) -> Option<Vec<FaceText>> {
+        let texts = self.face_texts();
+
+        if texts == self.loaded_face_texts {
+            return None;
+        }
+
+        self.loaded_face_texts = texts.clone();
+
+        Some(texts)
     }
 
-    /// The texts as a project saves them.
-    fn saved_texts(&self) -> Vec<PreviewText> {
-        self.layers.iter().map(TextLayer::to_saved).collect()
-    }
+    fn face_texts(&self) -> Vec<FaceText> {
+        let (width, height) = self.screen_size();
+        let ink = screen_colors(&self.device_id).1;
 
-    /// Whether the texts are the ones in `saved`.
-    fn texts_match(&self, saved: &[PreviewText]) -> bool {
-        self.layers.len() == saved.len()
-            && self
-                .layers
-                .iter()
-                .zip(saved)
-                .all(|(layer, saved)| layer.matches_saved(saved))
+        self.layers
+            .iter()
+            .filter_map(|layer| {
+                Some(FaceText {
+                    font: layer.font.clone()?,
+                    text: layer.text.clone(),
+                    x: layer.x as f32 / width as f32,
+                    y: layer.y as f32 / height as f32,
+                    color: (layer.color != ink).then(|| {
+                        let [red, green, blue, _] = layer.color.to_array();
+
+                        format!("#{red:02x}{green:02x}{blue:02x}")
+                    }),
+                    justify: (layer.justify != Justify::Center)
+                        .then(|| layer.justify.label().to_lowercase()),
+                })
+            })
+            .collect()
     }
 
     /// Shows the background saved with a project, or the screen's colour when it has none.
-    pub fn load_background(&mut self, saved: Option<&PreviewBackground>) {
-        let saved_color = saved.map_or("", |background| background.color.as_str());
-        self.background_color = self.saved_background_color(saved_color);
-        self.set_background_image(
-            saved
-                .filter(|background| !background.image_path.is_empty())
-                .map(|background| PathBuf::from(&background.image_path)),
-        );
+    pub fn load_background(&mut self, saved: &Background) {
+        self.background_color = self.saved_background_color(saved.color.as_deref().unwrap_or(""));
+        self.set_background_image(saved.image.clone());
     }
 
     fn set_background_image(&mut self, path: Option<PathBuf>) {
@@ -573,31 +572,29 @@ impl DevicePreview {
     }
 
     /// The background as a project saves it, with the screen's own colour left out.
-    fn saved_background(&self) -> Option<PreviewBackground> {
-        let color = if self.background_color == screen_colors(&self.device_id).0 {
-            String::new()
-        } else {
-            color_to_css(self.background_color)
-        };
-        let image_path = self
-            .background_image
-            .as_ref()
-            .map(|image| image.path.to_string_lossy().into_owned())
-            .unwrap_or_default();
+    pub fn saved_background(&self) -> Background {
+        let [red, green, blue, _] = self.background_color.to_array();
 
-        (!color.is_empty() || !image_path.is_empty())
-            .then_some(PreviewBackground { color, image_path })
+        Background {
+            color: (self.background_color != screen_colors(&self.device_id).0)
+                .then(|| format!("#{red:02x}{green:02x}{blue:02x}")),
+            image: self
+                .background_image
+                .as_ref()
+                .map(|image| image.path.clone()),
+        }
     }
 
-    fn background_matches(&self, saved: Option<&PreviewBackground>) -> bool {
-        let saved_color = saved.map_or("", |background| background.color.as_str());
-        let saved_path = saved.map_or("", |background| background.image_path.as_str());
+    /// Whether the background shown is `saved`, comparing colours rather than how they're
+    /// written.
+    pub fn background_matches(&self, saved: &Background) -> bool {
         let same_image = match &self.background_image {
-            Some(image) => image.path.as_os_str() == saved_path,
-            None => saved_path.is_empty(),
+            Some(image) => saved.image.as_ref() == Some(&image.path),
+            None => saved.image.is_none(),
         };
+        let saved_color = self.saved_background_color(saved.color.as_deref().unwrap_or(""));
 
-        same_image && self.background_color == self.saved_background_color(saved_color)
+        same_image && self.background_color == saved_color
     }
 
     /// A saved colour, where empty means the screen's own.
@@ -606,33 +603,6 @@ impl DevicePreview {
             screen_colors(&self.device_id).0
         } else {
             color_from_css(saved)
-        }
-    }
-
-    /// Whether the project holds the texts and background shown.
-    pub fn matches_project(&self, project: &Project) -> bool {
-        self.texts_match(&project.preview_texts)
-            && self.background_matches(project.preview_background.as_ref())
-            && self.shows_screen(project.preview_screen.as_ref())
-    }
-
-    /// Stores the texts, background and screen in the project, to be saved with it.
-    pub fn save_to_project(&self, project: &mut Project) {
-        project.preview_texts = self.saved_texts();
-        project.preview_background = self.saved_background();
-        project.preview_screen = self.reference_screen();
-    }
-
-    /// Whether `screen` is the one shown, compared without describing it on every frame.
-    fn shows_screen(&self, screen: Option<&ReferenceScreen>) -> bool {
-        match (self.device(), screen) {
-            (Some(device), Some(screen)) => {
-                device.id == screen.device
-                    && (device.width as i32, device.height as i32) == (screen.width, screen.height)
-                    && device.shape.sdk_name() == screen.shape
-            }
-            (None, None) => true,
-            _ => false,
         }
     }
 
@@ -1062,7 +1032,7 @@ impl DevicePreview {
     }
 
     /// Draws the device with every text layer, letting layers be dragged around.
-    pub fn canvas(&mut self, ui: &mut Ui, built: Option<&BuiltFont>) {
+    pub fn canvas(&mut self, ui: &mut Ui, fonts: &LayerFonts) {
         let background_texture = self.background_texture(ui);
         let device = selected_device(
             &self.device_id,
@@ -1110,8 +1080,8 @@ impl DevicePreview {
             );
         }
 
-        if let Some(built) = built {
-            for layer in &self.layers {
+        for layer in &self.layers {
+            if let Some(built) = fonts.of(layer) {
                 Self::paint_layer(&painter, &mapping, built, layer);
             }
         }
@@ -1122,10 +1092,8 @@ impl DevicePreview {
             painter.image(texture.id(), art_rect, full_uv, Color32::WHITE);
         }
 
-        if let Some(built) = built {
-            self.handle_dragging(&response, &mapping, &built.font);
-            self.paint_selection(&painter, &mapping, &built.font, theme::accent_color(ui));
-        }
+        self.handle_dragging(&response, &mapping, fonts);
+        self.paint_selection(&painter, &mapping, fonts, theme::accent_color(ui));
     }
 
     fn paint_layer(
@@ -1193,13 +1161,13 @@ impl DevicePreview {
         &mut self,
         response: &egui::Response,
         mapping: &ScreenMapping,
-        font: &BitmapFont,
+        fonts: &LayerFonts,
     ) {
         if response.drag_started() || response.clicked() {
             let pointer = response
                 .interact_pointer_pos()
                 .map(|position| mapping.to_screen(position));
-            self.selected_layer = pointer.and_then(|pointer| self.layer_at(pointer, font));
+            self.selected_layer = pointer.and_then(|pointer| self.layer_at(pointer, fonts));
             self.dragged_layer = self.selected_layer.filter(|_| response.drag_started());
             self.drag_remainder = Vec2::ZERO;
         }
@@ -1221,9 +1189,12 @@ impl DevicePreview {
     }
 
     /// The topmost layer under a screen position.
-    fn layer_at(&self, position: Vec2, font: &BitmapFont) -> Option<usize> {
+    fn layer_at(&self, position: Vec2, fonts: &LayerFonts) -> Option<usize> {
         self.layers.iter().rposition(|layer| {
-            let (left, top, width, height) = layer.bounds(font);
+            let Some(built) = fonts.of(layer) else {
+                return false;
+            };
+            let (left, top, width, height) = layer.bounds(&built.font);
             let bounds = Rect::from_min_size(
                 pos2(left as f32, top as f32),
                 vec2(width as f32, height as f32),
@@ -1237,14 +1208,17 @@ impl DevicePreview {
         &self,
         painter: &egui::Painter,
         mapping: &ScreenMapping,
-        font: &BitmapFont,
+        fonts: &LayerFonts,
         color: Color32,
     ) {
         let Some(layer) = self.selected_layer.and_then(|index| self.layers.get(index)) else {
             return;
         };
+        let Some(built) = fonts.of(layer) else {
+            return;
+        };
 
-        let (left, top, width, height) = layer.bounds(font);
+        let (left, top, width, height) = layer.bounds(&built.font);
         let rect = Rect::from_min_size(
             mapping.to_canvas(left as f32, top as f32),
             vec2(width as f32, height as f32) * mapping.zoom,
@@ -1257,7 +1231,7 @@ impl DevicePreview {
     }
 
     /// The texts on the screen as a list to pick from, with buttons to add and remove them.
-    pub fn text_list(&mut self, ui: &mut Ui, built: Option<&BuiltFont>) {
+    pub fn text_list(&mut self, ui: &mut Ui, fonts: &LayerFonts) {
         theme::list_frame(ui).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
 
@@ -1289,7 +1263,7 @@ impl DevicePreview {
                 .on_hover_text("Add a text")
                 .clicked()
             {
-                self.add_layer();
+                self.add_layer(fonts);
             }
 
             let selected = self
@@ -1314,13 +1288,13 @@ impl DevicePreview {
                     )
                     .clicked()
                 {
-                    self.center_layers(built, 0..=self.layers.len().saturating_sub(1));
+                    self.center_layers(fonts, 0..=self.layers.len().saturating_sub(1));
                 }
             });
         });
     }
 
-    fn add_layer(&mut self) {
+    fn add_layer(&mut self, fonts: &LayerFonts) {
         let template = self.layers.last().cloned();
         let ink = screen_colors(&self.device_id).1;
         let (width, height) = self.screen_size();
@@ -1334,13 +1308,14 @@ impl DevicePreview {
                 color: ink,
                 justify: Justify::Center,
                 vertical_center: true,
+                font: fonts.edited_id.map(str::to_owned),
             })
         });
         self.selected_layer = Some(self.layers.len() - 1);
     }
 
     /// The selected text's content, position, alignment and colour, for the inspector.
-    pub fn text_inspector(&mut self, ui: &mut Ui, built: Option<&BuiltFont>) {
+    pub fn text_inspector(&mut self, ui: &mut Ui, fonts: &LayerFonts) {
         let Some(index) = self
             .selected_layer
             .filter(|index| *index < self.layers.len())
@@ -1355,6 +1330,20 @@ impl DevicePreview {
 
         theme::section(ui, "Text", |ui| {
             ui.add(egui::TextEdit::singleline(&mut layer.text).desired_width(f32::INFINITY));
+
+            if !fonts.ids.is_empty() {
+                theme::property_row(ui, "Font", |ui| {
+                    ComboBox::from_id_salt("text font")
+                        .selected_text(layer.font.as_deref().unwrap_or("Edited font"))
+                        .width(ui.available_width())
+                        .show_ui(ui, |ui| {
+                            for id in fonts.ids {
+                                ui.selectable_value(&mut layer.font, Some(id.clone()), id);
+                            }
+                        });
+                });
+            }
+
             theme::property_row(ui, "Colour", |ui| {
                 color_field::color_field(ui, &mut layer.color);
             });
@@ -1382,23 +1371,17 @@ impl DevicePreview {
         });
 
         if center {
-            self.center_layers(built, index..=index);
+            self.center_layers(fonts, index..=index);
         }
     }
 
-    fn center_layers(
-        &mut self,
-        built: Option<&BuiltFont>,
-        indices: std::ops::RangeInclusive<usize>,
-    ) {
-        let Some(built) = built else {
-            return;
-        };
-
+    fn center_layers(&mut self, fonts: &LayerFonts, indices: std::ops::RangeInclusive<usize>) {
         let (width, height) = self.screen_size();
 
         for layer in self.layers.get_mut(indices).into_iter().flatten() {
-            layer.center_on(&built.font, width, height);
+            if let Some(built) = fonts.of(layer) {
+                layer.center_on(&built.font, width, height);
+            }
         }
     }
 }
@@ -1434,16 +1417,6 @@ fn selected_device<'a>(
         Device::CUSTOM_ID => Some(custom_screen),
         Device::PLAYDATE_ID => Some(playdate_screen),
         id => catalog.find(id),
-    }
-}
-
-/// What fonts for a screen are exported for.
-fn target_for_screen(device_id: &str) -> ExportTarget {
-    match device_id {
-        Device::PLAYDATE_ID => ExportTarget::Playdate,
-        // A screen that isn't a watch or a Playdate is most likely for a game engine.
-        Device::CUSTOM_ID => ExportTarget::Bmfont,
-        _ => ExportTarget::ConnectIq,
     }
 }
 
@@ -1503,6 +1476,7 @@ mod tests {
             color: Color32::WHITE,
             justify,
             vertical_center,
+            font: None,
         }
     }
 
@@ -1528,74 +1502,58 @@ mod tests {
         }
     }
 
-    #[test]
-    fn texts_survive_saving_with_the_project() {
-        let mut preview =
-            DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
-        preview.layers = vec![
-            layer(Justify::Right, true),
-            TextLayer {
-                color: Color32::from_rgb(255, 128, 0),
-                ..layer(Justify::Left, false)
-            },
-        ];
-        preview.background_color = Color32::DARK_BLUE;
-        preview.set_background_image(Some(PathBuf::from("/designs/face.png")));
-        let mut project = sample_project();
-        preview.save_to_project(&mut project);
-
-        let mut reopened =
-            DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
-        reopened.load_texts(&project.preview_texts);
-        reopened.load_background(project.preview_background.as_ref());
-
-        assert_eq!(reopened.layers, preview.layers);
-        assert_eq!(reopened.background_color, Color32::DARK_BLUE);
-        assert!(reopened.matches_project(&project));
-
-        reopened.layers[1].x += 1;
-
-        assert!(!reopened.matches_project(&project));
+    fn face_text(text: &str, color: Option<&str>) -> FaceText {
+        FaceText {
+            font: "Time".to_owned(),
+            text: text.to_owned(),
+            x: 0.5,
+            y: 0.25,
+            color: color.map(str::to_owned),
+            justify: None,
+        }
     }
 
     #[test]
-    fn notices_a_new_screen_and_saves_it() {
+    fn places_face_texts_by_their_share_of_the_screen_and_tells_when_they_move() {
         let mut preview =
             DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
-        let mut project = sample_project();
-        preview.save_to_project(&mut project);
+        let texts = [face_text("10:42", None), face_text("TUE", Some("#ff8000"))];
+        preview.load_face_texts(&texts);
+        let (width, height) = preview.screen_size();
 
-        preview.pick_device(Device::PLAYDATE_ID.to_owned());
+        assert_eq!(preview.layers[0].x, (width / 2) as i32);
+        assert_eq!(preview.layers[0].y, (height as f32 / 4.0).round() as i32);
+        assert_eq!(preview.take_face_texts(), None);
 
-        assert!(!preview.matches_project(&project));
+        preview.layers[1].x += 10;
+        let moved = preview.take_face_texts().unwrap();
 
-        preview.save_to_project(&mut project);
-
-        assert!(preview.matches_project(&project));
-        assert_eq!(
-            project.preview_screen,
-            Some(Device::playdate().reference_screen())
-        );
+        assert!(moved[1].x > 0.5);
+        assert_eq!(moved[1].color.as_deref(), Some("#ff8000"));
+        assert_eq!(preview.take_face_texts(), None);
     }
 
     #[test]
     fn leaves_the_screen_colour_out_so_it_follows_the_screen() {
         let mut preview =
             DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
-        let mut project = sample_project();
-        preview.save_to_project(&mut project);
+
+        // The same colour written another way is still the background shown.
+        assert!(preview.background_matches(&Background {
+            color: Some("rgba(0,0,0,1)".to_owned()),
+            image: None,
+        }));
 
         preview.select_device(Device::PLAYDATE_ID.to_owned());
 
-        assert_eq!(project.preview_background, None);
-        assert!(preview.background_matches(project.preview_background.as_ref()));
+        assert_eq!(preview.saved_background(), Background::default());
     }
 
     #[test]
     fn switches_to_playdate_colours_and_back() {
         let mut preview =
             DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
-        preview.reset_layers("12:34");
+        preview.load_face_texts(&[face_text("12:34", None)]);
 
         preview.select_device(Device::PLAYDATE_ID.to_owned());
 
@@ -1606,22 +1564,6 @@ mod tests {
 
         assert_eq!(preview.background_color, Color32::BLACK);
         assert_eq!(preview.layers[0].color, Color32::WHITE);
-    }
-
-    #[test]
-    fn picking_a_screen_picks_its_export_target() {
-        let mut preview =
-            DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
-
-        preview.pick_device(Device::PLAYDATE_ID.to_owned());
-        assert_eq!(preview.take_picked_target(), Some(ExportTarget::Playdate));
-        assert_eq!(preview.take_picked_target(), None);
-
-        preview.pick_device("round-454x454".to_owned());
-        assert_eq!(preview.take_picked_target(), Some(ExportTarget::ConnectIq));
-
-        preview.pick_device(Device::CUSTOM_ID.to_owned());
-        assert_eq!(preview.take_picked_target(), Some(ExportTarget::Bmfont));
     }
 
     #[test]
@@ -1656,13 +1598,12 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_project_screen_leaves_the_target_alone() {
+    fn opens_a_project_on_its_screen() {
         let mut preview =
             DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
 
         preview.select_reference_screen(&Device::playdate().reference_screen());
 
-        assert_eq!(preview.take_picked_target(), None);
         assert_eq!(preview.screen_side_for_test(), Some(240));
     }
 
@@ -1670,7 +1611,7 @@ mod tests {
     fn keeps_colours_the_user_picked_when_switching_screens() {
         let mut preview =
             DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
-        preview.reset_layers("12:34");
+        preview.load_face_texts(&[face_text("12:34", None)]);
         preview.background_color = Color32::DARK_BLUE;
         preview.layers[0].color = Color32::RED;
 

@@ -2,6 +2,7 @@
 
 use eframe::egui::{self, ComboBox, DragValue, Ui, Vec2, vec2};
 use glyphsmith_core::character;
+use glyphsmith_core::font_set::{Origin, SetFont};
 use glyphsmith_core::glyph_settings::GlyphSettings;
 use glyphsmith_core::sbf::{GlyphSource, Metric, Project};
 
@@ -38,10 +39,13 @@ impl GlyphPanel {
     }
 
     /// The selected glyph's position and source, returning whether the project changed.
+    ///
+    /// `font` tells which glyph group of the project file an edit goes into.
     pub fn inspector(
         &mut self,
         ui: &mut Ui,
         project: &mut Project,
+        font: &SetFont,
         font_names: &[String],
         built: Option<&BuiltFont>,
     ) -> bool {
@@ -55,6 +59,7 @@ impl GlyphPanel {
         };
 
         let mut changed = self.copy_and_paste(ui, project, letter, built);
+        theme::caption(ui, group_caption(font, letter));
         let glyph = project.glyph_mut(letter);
 
         theme::section(ui, "Adjust", |ui| {
@@ -358,5 +363,24 @@ impl GlyphPanel {
         });
 
         changed
+    }
+}
+
+/// Which glyph group of the project file an edit to `letter` changes.
+fn group_caption(font: &SetFont, letter: char) -> String {
+    let Some((group, count, origin)) = font.glyph_group_of(letter) else {
+        return "Changes give this character a glyph group of its own.".to_owned();
+    };
+    let from = match origin {
+        Origin::Own => String::new(),
+        Origin::Font(name) => format!(", from fonts.{name}"),
+        Origin::Defaults => ", from [defaults]".to_owned(),
+        Origin::Unlisted => String::new(),
+    };
+
+    if count > 1 {
+        format!("In the {group} group with {count} characters{from}. Changes apply to all of them.")
+    } else {
+        format!("In the {group} glyph group{from}.")
     }
 }

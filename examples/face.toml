@@ -1,0 +1,46 @@
+# A small watch face: large outlined time digits and a heart rate with a Font Awesome heart
+# drawn under `#`. Build it with `gsmith build examples/face.toml`.
+
+output = "resources/fonts"
+
+[screens.watch]
+design = "round-454x454"
+sizes = ["round-260x260", "round-416x416"]
+
+[defaults]
+screens = "watch"
+sources = [{ file = "fonts/ComicRelief-Regular.ttf" }]
+spacing = 1
+
+[fonts.time]
+text = "0123456789:"
+size = 110
+stroke = { width = 8, placement = "center" }
+
+[fonts.heart_rate]
+sources = [
+  { file = "fonts/ComicRelief-Regular.ttf" },
+  { file = "fonts/FontAwesome7Free-Solid-900.otf" },
+]
+text = "0123456789-#"
+size = 34
+
+[fonts.heart_rate.glyphs.heart]
+characters = "#"
+font = "FontAwesome7Free-Solid-900"
+letters = "U+F004"
+scale = 0.85
+x_advance = 2
+y_offset = -1
+
+[[preview]]
+font = "Time"
+text = "10:42"
+x = 0.5
+y = 0.45
+
+[[preview]]
+font = "HeartRate"
+text = "#72"
+x = 0.5
+y = 0.72

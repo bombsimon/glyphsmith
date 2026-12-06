@@ -1,66 +1,83 @@
-//! The example projects make fonts without warnings, for their own and other screens.
+//! The example projects make fonts without warnings, for every screen they list.
 
 use std::fs;
 use std::path::PathBuf;
 
 use glyphsmith_core::bmfont::BitmapFontBuilder;
-use glyphsmith_core::sbf::{self, ReferenceScreen, readable};
+use glyphsmith_core::device::DeviceCatalog;
+use glyphsmith_core::font_set::FontSet;
+use glyphsmith_core::sbf;
 use glyphsmith_core::screen_scale::scale_for_screen;
 
-const OTHER_SCREENS: [u32; 3] = [260, 416, 454];
-
-fn example_projects() -> Vec<PathBuf> {
+/// The projects next to the example fonts. Seaside needs fonts installed, so it's left out.
+fn example_sets() -> Vec<(PathBuf, FontSet)> {
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    let mut projects: Vec<PathBuf> = fs::read_dir(folder)
+    let mut paths: Vec<PathBuf> = fs::read_dir(folder)
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.to_string_lossy().ends_with(".sbf.toml"))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "toml")
+        })
         .collect();
-    projects.sort();
+    paths.sort();
 
-    projects
+    paths
+        .into_iter()
+        .map(|path| {
+            let set = FontSet::read(&path, &DeviceCatalog::default()).unwrap();
+
+            (path, set)
+        })
+        .collect()
 }
 
 #[test]
 fn examples_build_without_warnings_on_every_screen() {
-    let projects = example_projects();
-    assert!(!projects.is_empty());
+    let sets = example_sets();
+    assert!(!sets.is_empty());
 
-    for path in projects {
-        let project = readable::read(&path).unwrap();
+    for (path, set) in sets {
+        assert!(
+            set.problems.is_empty(),
+            "{}: {:?}",
+            path.display(),
+            set.problems
+        );
 
-        for screen in OTHER_SCREENS {
-            let screen = ReferenceScreen::of_size(screen, screen);
-            let font = BitmapFontBuilder::new(&scale_for_screen(&project, &screen))
-                .build()
-                .unwrap();
+        for font in &set.fonts {
+            let project = &font.project;
 
-            assert!(
-                font.warnings.is_empty(),
-                "{}: {:?}",
-                path.display(),
-                font.warnings
-            );
-            assert_eq!(
-                font.glyphs.len(),
-                project.text.chars().count(),
-                "{}",
-                path.display()
-            );
+            for screen in &project.export_screens {
+                let built = BitmapFontBuilder::new(&scale_for_screen(project, screen))
+                    .build()
+                    .unwrap();
+
+                assert!(
+                    built.warnings.is_empty(),
+                    "{}: {:?}",
+                    font.name,
+                    built.warnings
+                );
+                assert_eq!(
+                    built.glyphs.len(),
+                    project.text.chars().count(),
+                    "{}",
+                    font.name
+                );
+            }
         }
     }
 }
 
 #[test]
 fn examples_survive_conversion_to_sbf() {
-    for path in example_projects() {
-        let project = readable::read(&path).unwrap();
-
-        assert_eq!(
-            sbf::decode(&sbf::encode(&project)).unwrap(),
-            project,
-            "{}",
-            path.display()
-        );
+    for (_, set) in example_sets() {
+        for font in &set.fonts {
+            assert_eq!(
+                sbf::decode(&sbf::encode(&font.project)).unwrap(),
+                font.project
+            );
+        }
     }
 }

@@ -20,6 +20,8 @@ pub const LABEL_WIDTH: f32 = 96.0;
 /// Space between a sidebar's edge and its contents.
 pub const SIDEBAR_MARGIN: Margin = Margin::symmetric(14, 12);
 const CONTROL_HEIGHT: f32 = 26.0;
+const MENU_ITEM_HEIGHT: f32 = 24.0;
+const MENU_ITEM_SPACING: f32 = 1.0;
 const SWITCH_WIDTH: f32 = 36.0;
 const SWITCH_HEIGHT: f32 = 20.0;
 const SECTION_SPACING: f32 = 18.0;
@@ -215,11 +217,36 @@ pub fn menu_button<'a, R>(
         .0
 }
 
+/// A menu opened by right-clicking `response`, looking like the app's other menus.
+pub fn context_menu(response: &egui::Response, add_contents: impl FnOnce(&mut Ui)) {
+    egui::Popup::context_menu(response)
+        .style(menu_style)
+        .show(add_contents);
+}
+
+/// An item of a menu opening another menu beside it.
+pub fn submenu_button<'a, R>(
+    ui: &mut Ui,
+    atoms: impl egui::IntoAtoms<'a>,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::Response {
+    let config = egui::containers::menu::MenuConfig::new().style(menu_style);
+
+    egui::containers::menu::SubMenuButton::new(atoms)
+        .config(config)
+        .ui(ui, add_contents)
+        .0
+}
+
 /// egui's menu look, keeping the app's button padding, which egui shrinks to almost nothing.
+///
+/// Items sit closer than other controls, or a menu's rows spread apart like a form's.
 fn menu_style(style: &mut egui::Style) {
     let button_padding = style.spacing.button_padding;
     egui::containers::menu::menu_style(style);
     style.spacing.button_padding = button_padding;
+    style.spacing.item_spacing.y = MENU_ITEM_SPACING;
+    style.spacing.interact_size.y = MENU_ITEM_HEIGHT;
 }
 
 /// The colour behind the device preview.
@@ -367,20 +394,19 @@ pub fn pixel_field(
     range: std::ops::RangeInclusive<i32>,
     hint: &str,
 ) -> bool {
-    property_row(ui, label, |ui| {
-        ui.add(egui::DragValue::new(value).range(range).suffix(" px"))
-            .on_hover_text(hint)
-            .changed()
-    })
+    property_row(ui, label, |ui| pixel_input(ui, value, range, hint))
 }
 
-/// A small heading for a group of items inside a list or popup.
-pub fn group_heading(ui: &mut Ui, title: &str) {
-    ui.label(
-        RichText::new(title)
-            .font(semibold(SMALL_SIZE))
-            .color(secondary_text_color(ui)),
-    );
+/// A number of pixels to drag or type, returning whether it changed.
+pub fn pixel_input(
+    ui: &mut Ui,
+    value: &mut i32,
+    range: std::ops::RangeInclusive<i32>,
+    hint: &str,
+) -> bool {
+    ui.add(egui::DragValue::new(value).range(range).suffix(" px"))
+        .on_hover_text(hint)
+        .changed()
 }
 
 /// A setting with its name in the label column and its controls after it.
@@ -400,21 +426,56 @@ pub fn property_row<R>(ui: &mut Ui, label: &str, add_contents: impl FnOnce(&mut 
     .inner
 }
 
-/// A property row whose controls stack, with its name beside the first of them.
-pub fn property_block<R>(ui: &mut Ui, label: &str, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.horizontal_top(|ui| {
-        ui.allocate_ui_with_layout(
-            vec2(LABEL_WIDTH, CONTROL_HEIGHT),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.set_min_width(LABEL_WIDTH);
-                ui.label(RichText::new(label).color(secondary_text_color(ui)));
-            },
-        );
+/// A property row for a setting a font can take from elsewhere, returning its controls'
+/// result and whether resetting it was asked for.
+///
+/// A value of the font's own shows its name in full colour with a dot, and right-clicking the
+/// name offers to reset it. `origin` says where the value comes from, shown on hover.
+pub fn setting_row<R>(
+    ui: &mut Ui,
+    label: &str,
+    own: bool,
+    origin: &str,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> (R, bool) {
+    let mut reset = false;
+    let inner = ui
+        .horizontal(|ui| {
+            ui.allocate_ui_with_layout(
+                vec2(LABEL_WIDTH, CONTROL_HEIGHT),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_min_width(LABEL_WIDTH);
+                    reset = setting_label(ui, label, own, origin);
+                },
+            );
 
-        ui.vertical(add_contents).inner
-    })
-    .inner
+            add_contents(ui)
+        })
+        .inner;
+
+    (inner, reset)
+}
+
+/// A setting's name, marked when the font sets it itself, returning whether reset was asked.
+pub fn setting_label(ui: &mut Ui, label: &str, own: bool, origin: &str) -> bool {
+    let text = if own {
+        RichText::new(format!("{label} •"))
+    } else {
+        RichText::new(label).color(secondary_text_color(ui))
+    };
+    let response = ui
+        .add(egui::Label::new(text).sense(egui::Sense::click()))
+        .on_hover_text(origin);
+    let mut reset = false;
+
+    if own {
+        context_menu(&response, |ui| {
+            reset = ui.button("Reset").clicked();
+        });
+    }
+
+    reset
 }
 
 /// A short explanation in small secondary text, wrapped to the sidebar.

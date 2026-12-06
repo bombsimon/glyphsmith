@@ -4,7 +4,6 @@
 //! See <https://github.com/SilenceLeo/snowb-bmf/tree/main/src/file/conversion/fileTypes/sbf>.
 
 mod legacy;
-pub mod readable;
 mod wire;
 
 use std::fmt;
@@ -71,12 +70,6 @@ pub enum SbfError {
     LegacyDecode(#[from] wire::WireError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    #[error("invalid readable project: {0}")]
-    ReadableSyntax(#[from] toml::de::Error),
-    #[error("could not write readable project: {0}")]
-    ReadableWrite(#[from] toml::ser::Error),
-    #[error("readable project version {0} is not supported, expected {expected}", expected = SbfVersion::CURRENT)]
-    ReadableVersion(String),
 }
 
 /// snowb always gives a project a space glyph, whatever its text.

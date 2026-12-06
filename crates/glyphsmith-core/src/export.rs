@@ -408,10 +408,13 @@ mod tests {
         ));
     }
 
+    /// The heart rate font of the example face, which draws `#` from another font.
     fn example_project() -> Project {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/heart_rate.sbf.toml");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/face.toml");
+        let set = crate::font_set::FontSet::read(&path, &crate::device::DeviceCatalog::default())
+            .unwrap();
 
-        crate::sbf::readable::read(&path).unwrap()
+        set.fonts[1].project.clone()
     }
 
     fn output(path: &Path, font_id: &str) -> ExportOutput {

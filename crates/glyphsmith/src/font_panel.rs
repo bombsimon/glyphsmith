@@ -1,35 +1,78 @@
 //! Font setup: font files, size, characters, colours, stroke and layout.
 
-use std::borrow::Cow;
 use std::fs;
-use std::path::Path;
 
-use eframe::egui::{
-    self, Align, ComboBox, DragValue, Layout, PopupCloseBehavior, ScrollArea, Slider, Ui,
-};
+use eframe::egui::{self, Align, ComboBox, DragValue, Layout, Slider, Ui};
 use glyphsmith_core::bmfont::{SOLID_FILL, fit_line_to_characters};
-use glyphsmith_core::device::{ScreenShape, ScreenSize};
 use glyphsmith_core::font_file::extract_face;
+use glyphsmith_core::font_set::{Origin, SetFont};
 use glyphsmith_core::installed_fonts::{InstalledFace, InstalledFamily};
 use glyphsmith_core::render::FontAxis;
 use glyphsmith_core::sbf::{Fill, Font, FontResource, Project, ReferenceScreen};
-use glyphsmith_core::screen_scale::{reference_screen, scale_for_screen};
-use glyphsmith_core::target::ExportTarget;
+use glyphsmith_core::screen_scale::reference_screen;
 
 use crate::color_field;
-use crate::export_outputs;
 use crate::font_names::FontNames;
 use crate::font_picker::InstalledFontPicker;
 use crate::text_input::{color_from_css, color_to_css};
 use crate::theme;
 
-/// Room for about a dozen sizes before the list scrolls.
-const SIZE_LIST_HEIGHT: f32 = 360.0;
-
 /// snowb's stroke placements, in the order it numbers them.
 const STROKE_MODES: [(i32, &str); 3] = [(0, "Outside"), (1, "Center"), (2, "Inside")];
 const LIST_ROW_HEIGHT: f32 = 24.0;
 const STYLE_MENU_WIDTH: f32 = 110.0;
+
+/// A change to one of the font's settings, named by its key in the project file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FontEdit {
+    /// The setting has the value the edited project shows.
+    Set(&'static str),
+    /// The font takes the setting from where it inherits it again.
+    Reset(&'static str),
+}
+
+/// Where a font's settings come from, to show beside them.
+struct Origins<'a> {
+    font: &'a SetFont,
+    edits: Vec<FontEdit>,
+}
+
+impl Origins<'_> {
+    /// A row for the setting `key`, recording an edit when its controls report a change.
+    fn row(
+        &mut self,
+        ui: &mut Ui,
+        label: &str,
+        key: &'static str,
+        add: impl FnOnce(&mut Ui) -> bool,
+    ) {
+        let (own, origin) = self.describe(key);
+        let (changed, reset) = theme::setting_row(ui, label, own, &origin, add);
+        self.record(key, changed, reset);
+    }
+
+    /// Records an edit made outside a row, like a whole list.
+    fn record(&mut self, key: &'static str, changed: bool, reset: bool) {
+        if reset {
+            self.edits.push(FontEdit::Reset(key));
+        } else if changed {
+            self.edits.push(FontEdit::Set(key));
+        }
+    }
+
+    /// Whether the font sets `key` itself, and a sentence saying where the value comes from.
+    fn describe(&self, key: &str) -> (bool, String) {
+        match self.font.origin(&[key]) {
+            Origin::Own => (
+                true,
+                "Set in this font. Right-click to reset it.".to_owned(),
+            ),
+            Origin::Font(name) => (false, format!("From fonts.{name}")),
+            Origin::Defaults => (false, "From [defaults]".to_owned()),
+            Origin::Unlisted => (false, "Glyphsmith's default".to_owned()),
+        }
+    }
+}
 
 enum FontAction {
     Add(FontResource),
@@ -52,58 +95,44 @@ impl FontPanel {
         }
     }
 
-    /// Shows the settings, returning whether anything changed.
+    /// Shows the settings of `font`, edited on `project`, returning which changed.
     ///
-    /// `screen` is the previewed screen, which sizes can follow.
-    /// `design_screen_installed` tells whether the screen the project was designed for is in
-    /// the device list, and `screen_sizes` are the sizes of every device in it.
-    /// `project_path` is where the project is saved, if it is.
-    #[allow(clippy::too_many_arguments)]
+    /// `screen` is the previewed screen, which the size is shown for.
     pub fn ui(
         &mut self,
         ui: &mut Ui,
         project: &mut Project,
-        project_path: Option<&Path>,
+        font: &SetFont,
         font_names: &FontNames,
         screen: Option<&ReferenceScreen>,
-        design_screen_installed: bool,
-        screen_sizes: &[ScreenSize],
-    ) -> bool {
-        let mut changed = false;
+    ) -> Vec<FontEdit> {
+        let mut origins = Origins {
+            font,
+            edits: Vec::new(),
+        };
 
-        theme::section(ui, "Export", |ui| {
-            changed |= Self::target(ui, project);
-            // The Playdate has one screen size.
-            let has_sizes = ExportTarget::of(project) != ExportTarget::Playdate;
-
-            if has_sizes {
-                changed |= Self::export_screens(ui, project, screen_sizes);
-            }
-
-            changed |= export_outputs::outputs(ui, project, project_path);
-
-            if has_sizes {
-                changed |= export_outputs::design_size_folder(ui, project);
-            }
-        });
         theme::section(ui, "Fonts", |ui| {
-            changed |= self.font_files(ui, project, font_names.names());
-            changed |= Self::variations(ui, project, font_names.axes());
+            let changed = self.font_files(ui, project, font_names.names());
+            let (own, origin) = origins.describe("sources");
+            let reset = own && theme::setting_label(ui, "Sources", own, &origin);
+            origins.record("sources", changed, reset);
+            Self::variations(ui, project, font_names.axes(), &mut origins);
         });
         theme::section(ui, "Size", |ui| {
-            changed |= self.size(ui, project, screen, design_screen_installed);
+            self.size(ui, project, screen, &mut origins)
         });
         theme::section(ui, "Included Characters", |ui| {
-            changed |= Self::characters(ui, project);
+            let (own, origin) = origins.describe("text");
+            let reset = theme::setting_label(ui, "Characters", own, &origin);
+            let changed = Self::characters(ui, project);
+            origins.record("text", changed, reset);
         });
         theme::section(ui, "Appearance", |ui| {
-            changed |= Self::colors(ui, project);
+            Self::colors(ui, project, &mut origins)
         });
-        theme::section(ui, "Page", |ui| {
-            changed |= Self::layout(ui, project);
-        });
+        theme::section(ui, "Page", |ui| Self::layout(ui, project, &mut origins));
 
-        changed
+        origins.edits
     }
 
     fn size(
@@ -111,34 +140,45 @@ impl FontPanel {
         ui: &mut Ui,
         project: &mut Project,
         screen: Option<&ReferenceScreen>,
-        design_screen_installed: bool,
-    ) -> bool {
-        let mut changed = Self::screen_scaling(ui, project, screen, design_screen_installed);
-        let font = project.font_mut();
+        origins: &mut Origins,
+    ) {
+        if let Some(reference) = reference_screen(project) {
+            let others = project.export_screens.len();
+            let designed_for = match others {
+                0 => describe_screen(reference),
+                1 => format!("{}, and 1 other size", describe_screen(reference)),
+                others => format!("{}, and {others} other sizes", describe_screen(reference)),
+            };
 
-        theme::property_row(ui, "Size", |ui| {
-            changed |= Self::size_field(ui, font, screen);
-        });
-        theme::property_row(ui, "Line height", |ui| {
-            changed |= ui
-                .add(
-                    DragValue::new(&mut font.line_height)
-                        .range(0.5..=4.0)
-                        .speed(0.01),
-                )
-                .on_hover_text("A multiple of the font size")
-                .changed();
-        });
-        changed |= self.fit_line_button(ui, project);
+            theme::property_row(ui, "Designed for", |ui| {
+                ui.add(egui::Label::new(designed_for).truncate())
+                    .on_hover_text("Pixel values are for this screen, from the font's screens");
+            });
+        }
+
         let font = project.font_mut();
-        theme::property_row(ui, "Sharpness", |ui| {
-            changed |= ui
-                .add(Slider::new(&mut font.sharp, 0..=100))
+        origins.row(ui, "Size", "size", |ui| Self::size_field(ui, font, screen));
+        origins.row(ui, "Line height", "line_height", |ui| {
+            ui.add(
+                DragValue::new(&mut font.line_height)
+                    .range(0.5..=4.0)
+                    .speed(0.01),
+            )
+            .on_hover_text("A multiple of the font size")
+            .changed()
+        });
+
+        if self.fit_line_button(ui, project) {
+            origins.record("line_height", true, false);
+            origins.record("y_offset", true, false);
+        }
+
+        let font = project.font_mut();
+        origins.row(ui, "Sharpness", "sharpness", |ui| {
+            ui.add(Slider::new(&mut font.sharp, 0..=100))
                 .on_hover_text("Snaps outline points towards whole pixels")
-                .changed();
+                .changed()
         });
-
-        changed
     }
 
     /// Trims the line to the exported characters, so centred text looks centred on the watch.
@@ -187,244 +227,6 @@ impl FontPanel {
         );
 
         changed
-    }
-
-    /// What the font is exported for, which sets its page format and colours.
-    fn target(ui: &mut Ui, project: &mut Project) -> bool {
-        let mut target = ExportTarget::of(project);
-        let mut changed = false;
-
-        theme::property_row(ui, "Format", |ui| {
-            ComboBox::from_id_salt("export-target")
-                .selected_text(target.label())
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    for option in ExportTarget::ALL {
-                        changed |= ui
-                            .selectable_value(&mut target, option, option.label())
-                            .on_hover_text(Self::target_description(option))
-                            .changed();
-                    }
-                });
-        });
-
-        theme::caption(ui, Self::target_description(target));
-
-        if changed {
-            target.set_on(project);
-        }
-
-        changed
-    }
-
-    /// Other screen sizes the font is exported for, each scaled into its own folder.
-    fn export_screens(ui: &mut Ui, project: &mut Project, screen_sizes: &[ScreenSize]) -> bool {
-        let scales = reference_screen(project).is_some();
-        let mut changed = false;
-        let mut sizes: Vec<(Cow<ReferenceScreen>, &[String])> = screen_sizes
-            .iter()
-            .map(|size| (Cow::Borrowed(&size.screen), size.devices.as_slice()))
-            .collect();
-
-        // Sizes saved with the project stay listed, so they can be unticked without the device.
-        for screen in &project.export_screens {
-            if !sizes.iter().any(|(size, _)| same_size(size, screen)) {
-                sizes.push((Cow::Owned(screen.clone()), &[]));
-            }
-        }
-
-        sizes.sort_by_key(|(screen, _)| size_order(screen));
-        let selected = match project.export_screens.len() {
-            0 => "None".to_owned(),
-            1 => "1 size".to_owned(),
-            count => format!("{count} sizes"),
-        };
-
-        theme::property_row(ui, "Other sizes", |ui| {
-            ui.add_enabled_ui(scales, |ui| {
-                ComboBox::from_id_salt("export-screens")
-                    .selected_text(selected)
-                    .width(ui.available_width())
-                    .height(f32::INFINITY)
-                    // Ticking a size keeps the list open for the next one.
-                    .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-                    .show_ui(ui, |ui| {
-                        ScrollArea::vertical()
-                            .max_height(SIZE_LIST_HEIGHT)
-                            .show(ui, |ui| {
-                                changed |= Self::size_checklist(ui, project, &sizes)
-                            });
-                    });
-            });
-        });
-
-        let caption = if !scales {
-            "Other sizes need sizes that follow the screen.".to_owned()
-        } else if project.export_screens.is_empty() {
-            "Only the previewed size is exported.".to_owned()
-        } else {
-            let sizes: Vec<String> = project
-                .export_screens
-                .iter()
-                .map(ReferenceScreen::size_label)
-                .collect();
-
-            format!(
-                "Also scaled to {}, each in its own resources folder.",
-                sizes.join(", ")
-            )
-        };
-        theme::caption(ui, caption);
-
-        changed
-    }
-
-    /// A checkbox per size under a heading per shape, returning whether any was toggled.
-    fn size_checklist(
-        ui: &mut Ui,
-        project: &mut Project,
-        sizes: &[(Cow<ReferenceScreen>, &[String])],
-    ) -> bool {
-        let mut changed = false;
-        let mut shape = None;
-
-        for (size, devices) in sizes {
-            let size_shape = ScreenShape::from_sdk(&size.shape);
-
-            if shape != Some(size_shape) {
-                shape = Some(size_shape);
-                theme::group_heading(ui, size_shape.label());
-            }
-
-            let position = project
-                .export_screens
-                .iter()
-                .position(|screen| same_size(screen, size));
-            let mut ticked = position.is_some();
-
-            ui.horizontal(|ui| {
-                let mut response = ui.checkbox(&mut ticked, size.size_label());
-
-                if !devices.is_empty() {
-                    response = response.on_hover_text(devices.join("\n"));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.colored_label(
-                            theme::secondary_text_color(ui),
-                            device_count(devices.len()),
-                        );
-                    });
-                }
-
-                if response.changed() {
-                    match position {
-                        Some(index) => {
-                            project.export_screens.remove(index);
-                        }
-                        None => {
-                            project.export_screens.push(size.as_ref().clone());
-                            project.export_screens.sort_by_key(size_order);
-                        }
-                    }
-
-                    changed = true;
-                }
-            });
-        }
-
-        changed
-    }
-
-    fn target_description(target: ExportTarget) -> &'static str {
-        match target {
-            ExportTarget::ConnectIq => {
-                "White glyphs on black, and an existing fonts.xml is updated."
-            }
-            ExportTarget::Bmfont => "White glyphs on transparent, for game engines.",
-            ExportTarget::Playdate => "A 1-bit font table for the Playdate SDK.",
-        }
-    }
-
-    /// Switches between fixed pixel sizes and sizes that follow the screen.
-    fn screen_scaling(
-        ui: &mut Ui,
-        project: &mut Project,
-        screen: Option<&ReferenceScreen>,
-        design_screen_installed: bool,
-    ) -> bool {
-        let Some(screen) = screen else {
-            return false;
-        };
-
-        let reference = reference_screen(project).cloned();
-        let mut scales = reference.is_some();
-
-        let toggled = theme::property_row(ui, "", |ui| {
-            ui.checkbox(&mut scales, "Scale with screen")
-                .on_hover_text(
-                    "Keep the font the same share of the screen on every device. \
-                     Pixel values are for the screen size it was turned on with.",
-                )
-                .changed()
-        });
-
-        if !toggled {
-            return reference.is_some_and(|reference| {
-                Self::design_screen(ui, project, &reference, screen, design_screen_installed)
-            });
-        }
-
-        // Turning scaling off keeps what the current screen shows.
-        let mut updated = scale_for_screen(project, screen);
-        updated.font_mut().reference_screen = scales.then(|| screen.clone());
-        *project = updated;
-
-        true
-    }
-
-    /// The screen the project is designed for and opens on, and a way to move it to the
-    /// previewed one.
-    fn design_screen(
-        ui: &mut Ui,
-        project: &mut Project,
-        reference: &ReferenceScreen,
-        screen: &ReferenceScreen,
-        installed: bool,
-    ) -> bool {
-        theme::property_row(ui, "Designed for", |ui| {
-            ui.add(egui::Label::new(describe_screen(reference)).truncate())
-                .on_hover_text("Pixel values are for this screen, and the project opens on it");
-        });
-
-        if !installed {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                egui::RichText::new(
-                    "⚠ This device isn't in the device list, so a screen of the same size \
-                     stands in. Install it with the Connect IQ SDK Manager or choose another \
-                     device folder.",
-                )
-                .small(),
-            );
-        }
-
-        if reference == screen {
-            return false;
-        }
-
-        let clicked = theme::property_row(ui, "", |ui| {
-            ui.button("Design for This Screen")
-                .on_hover_text(
-                    "Open the project on the screen you're previewing. Pixel values are \
-                     rescaled to it and rounded to whole pixels, then saved.",
-                )
-                .clicked()
-        });
-
-        if clicked {
-            *project = scale_for_screen(project, screen);
-        }
-
-        clicked
     }
 
     /// The font size in pixels, or as a share of the screen when it scales.
@@ -590,21 +392,24 @@ impl FontPanel {
     }
 
     /// A slider for each axis of the variable fonts, such as weight, set for every font.
-    fn variations(ui: &mut Ui, project: &mut Project, axes: &[FontAxis]) -> bool {
+    fn variations(ui: &mut Ui, project: &mut Project, axes: &[FontAxis], origins: &mut Origins) {
         let mut changed = false;
+        let mut reset = false;
 
         for axis in axes {
             let settings = &mut project.font_mut().variation_settings;
             let stored = settings.get(&axis.tag).copied();
             let mut value = stored.unwrap_or(axis.default);
+            let (own, origin) = origins.describe("variations");
 
-            theme::property_row(ui, &axis.name, |ui| {
+            reset |= theme::setting_row(ui, &axis.name, own, &origin, |ui| {
                 let slider = Slider::new(&mut value, axis.min..=axis.max).step_by(1.0);
 
                 if ui.add(slider).double_clicked() {
                     value = axis.default;
                 }
-            });
+            })
+            .1;
 
             // The font's own default needs no setting, which keeps files from listing it.
             let wanted = (value != axis.default).then_some(value);
@@ -625,7 +430,7 @@ impl FontPanel {
             );
         }
 
-        changed
+        origins.record("variations", changed, reset);
     }
 
     /// A font in the list: its name, its style when its family has several, its role, and a
@@ -707,22 +512,26 @@ impl FontPanel {
         action
     }
 
-    fn colors(ui: &mut Ui, project: &mut Project) -> bool {
+    fn colors(ui: &mut Ui, project: &mut Project, origins: &mut Origins) {
         let style = project.style.get_or_insert_default();
-        let mut changed = false;
         // Edited on copies, so only settings someone changed are added to the project.
         let mut fill = style.fill.clone().unwrap_or_else(Self::white_fill);
         let mut stroke_settings = style.stroke.clone().unwrap_or_else(Self::default_stroke);
         let stroke = &mut stroke_settings;
 
-        theme::property_row(ui, "Fill", |ui| {
-            if Self::color_button(ui, &mut fill) {
+        origins.row(ui, "Fill", "color", |ui| {
+            let changed = Self::color_button(ui, &mut fill);
+
+            if changed {
                 style.fill = Some(fill);
-                changed = true;
             }
+
+            changed
         });
 
-        theme::property_row(ui, "Stroke", |ui| {
+        let (own, origin) = origins.describe("stroke");
+        let mut changed = false;
+        let (_, reset) = theme::setting_row(ui, "Stroke", own, &origin, |ui| {
             ui.add_enabled_ui(style.use_stroke, |ui| {
                 changed |= Self::color_button(ui, stroke);
                 changed |= ui
@@ -752,29 +561,28 @@ impl FontPanel {
             style.stroke = Some(stroke_settings);
         }
 
-        changed
+        origins.record("stroke", changed, reset);
     }
 
-    fn layout(ui: &mut Ui, project: &mut Project) -> bool {
+    fn layout(ui: &mut Ui, project: &mut Project, origins: &mut Origins) {
         let layout = project.layout.get_or_insert_default();
-        let mut changed = false;
 
-        changed |= theme::pixel_field(
-            ui,
-            "Padding",
-            &mut layout.padding,
-            0..=32,
-            "Empty border around each glyph, not needed on the watch",
-        );
-        changed |= theme::pixel_field(
-            ui,
-            "Spacing",
-            &mut layout.spacing,
-            0..=32,
-            "Gap between glyphs on the page",
-        );
-
-        changed
+        origins.row(ui, "Padding", "padding", |ui| {
+            theme::pixel_input(
+                ui,
+                &mut layout.padding,
+                0..=32,
+                "Empty border around each glyph, not needed on the watch",
+            )
+        });
+        origins.row(ui, "Spacing", "spacing", |ui| {
+            theme::pixel_input(
+                ui,
+                &mut layout.spacing,
+                0..=32,
+                "Gap between glyphs on the page",
+            )
+        });
     }
 
     /// Edits a solid fill colour. Gradients and patterns become solid once edited.
@@ -805,27 +613,6 @@ impl FontPanel {
             line_join: "round".to_owned(),
             ..Default::default()
         }
-    }
-}
-
-fn same_size(first: &ReferenceScreen, second: &ReferenceScreen) -> bool {
-    (first.width, first.height, &first.shape) == (second.width, second.height, &second.shape)
-}
-
-/// Sorts sizes by shape and then by size.
-fn size_order(screen: &ReferenceScreen) -> (ScreenShape, i32, i32) {
-    (
-        ScreenShape::from_sdk(&screen.shape),
-        screen.width,
-        screen.height,
-    )
-}
-
-fn device_count(count: usize) -> String {
-    if count == 1 {
-        "1 device".to_owned()
-    } else {
-        format!("{count} devices")
     }
 }
 

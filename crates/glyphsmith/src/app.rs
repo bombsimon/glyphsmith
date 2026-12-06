@@ -2,32 +2,31 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::fmt::Write;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 
 use eframe::egui::{
-    self, Frame, Id, Margin, RichText, ScrollArea, Sense, ThemePreference, Ui, Vec2,
+    self, Frame, Id, Key, Margin, RichText, ScrollArea, Sense, TextEdit, ThemePreference, Ui, Vec2,
     ViewportCommand,
 };
 use glyphsmith_core::bmfont::{BitmapFont, BitmapFontBuilder};
 use glyphsmith_core::device::DeviceSource;
-use glyphsmith_core::export::{OutputExport, export_all, resource_folder};
-use glyphsmith_core::project_file::ProjectFormat;
-use glyphsmith_core::sbf::{ExportOutput, Project, ReferenceScreen};
+use glyphsmith_core::font_set::{SetFontExport, font_title, output_id};
+use glyphsmith_core::sbf::{Project, ReferenceScreen};
 use glyphsmith_core::screen_scale::{reference_screen, scale_for_screen};
 use glyphsmith_core::target::ExportTarget;
 
 use crate::atlas::BuiltFont;
 use crate::color_field;
 use crate::command_line_tool;
-use crate::document::{Document, path_in_format};
+use crate::document::{Document, FontChange, project_path};
 use crate::font_names::FontNames;
-use crate::font_panel::FontPanel;
+use crate::font_panel::{FontEdit, FontPanel};
 use crate::glyph_panel::GlyphPanel;
 use crate::menu::{Command, Menu};
-use crate::preview::{CanvasSettings, DevicePreview};
+use crate::preview::{CanvasSettings, DevicePreview, LayerFonts};
 use crate::theme;
 
 /// The height of the macOS title bar, which the toolbar sits under in the same colour.
@@ -35,8 +34,6 @@ const TITLE_BAR_HEIGHT: f32 = if cfg!(target_os = "macos") { 28.0 } else { 0.0 }
 const TOOLBAR_HEIGHT: f32 = 44.0;
 /// Space kept around the device when it is fitted to the window.
 const CANVAS_PADDING: f32 = 32.0;
-/// Enough characters of a project to show off the font when it is opened.
-const PREVIEW_TEXT_LENGTH: usize = 8;
 
 enum Status {
     Info(String),
@@ -64,6 +61,76 @@ impl InspectorTab {
     }
 }
 
+/// What an inspector panel changed in the font being edited, on a copy of it.
+enum InspectorChange {
+    Settings(Vec<FontEdit>, Project),
+    Glyphs(Project),
+}
+
+/// What the font tabs were asked to do.
+enum TabAction {
+    StartRename,
+    CancelRename,
+    Change(FontChange),
+}
+
+/// The menu of the font tab at `index`, which is the one being edited when it's shown.
+fn font_menu(ui: &mut Ui, names: &[String], index: usize) -> Option<TabAction> {
+    let mut action = None;
+
+    if ui.button("Rename…").clicked() {
+        action = Some(TabAction::StartRename);
+    }
+
+    if ui
+        .button("Duplicate")
+        .on_hover_text("A copy exporting under its own name")
+        .clicked()
+    {
+        action = Some(TabAction::Change(FontChange::Duplicate));
+    }
+
+    if ui
+        .button("New Variant")
+        .on_hover_text("A font that takes this one's settings, to change a few for other screens")
+        .clicked()
+    {
+        action = Some(TabAction::Change(FontChange::Extend));
+    }
+
+    theme::submenu_button(ui, "Copy Settings From", |ui| {
+        for (other, name) in names
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+        {
+            if ui.button(font_title(name)).clicked() {
+                action = Some(TabAction::Change(FontChange::CopySettingsFrom(other)));
+            }
+        }
+    });
+    ui.separator();
+
+    if ui
+        .add_enabled(names.len() > 1, egui::Button::new("Remove"))
+        .clicked()
+    {
+        action = Some(TabAction::Change(FontChange::Remove));
+    }
+
+    action
+}
+
+/// The fonts a face preview was last built from, so a change in any of it builds them again.
+#[derive(Debug, Clone, PartialEq)]
+struct FaceBuild {
+    screen: Option<ReferenceScreen>,
+    edits: u64,
+    ids: Vec<String>,
+}
+
+type FaceFonts = Vec<(String, Result<BitmapFont, String>)>;
+
 /// The project as built for a screen, or as it is when it doesn't scale.
 fn project_for_screen<'a>(
     project: &'a Project,
@@ -85,6 +152,20 @@ pub struct StudioApp {
     /// The screen the current font was built for, so a new device size rebuilds it.
     built_for_screen: Option<ReferenceScreen>,
     font_names: FontNames,
+    /// The fonts the texts of a project holding several are drawn in, by `fonts.xml` id.
+    face_fonts: HashMap<String, BuiltFont>,
+    /// Every id the project's fonts export under.
+    face_ids: Vec<String>,
+    running_face_build: Option<Receiver<FaceFonts>>,
+    face_built_for: Option<FaceBuild>,
+    face_error: Option<String>,
+    /// The screen the face texts were placed on, so another screen places them again.
+    face_screen: Option<ReferenceScreen>,
+    /// Counts edits to the project, so fonts built from it know they're out of date.
+    edits: u64,
+    /// The new name being typed for the font being edited.
+    renaming: Option<String>,
+    focus_rename: bool,
     preview: DevicePreview,
     font_panel: FontPanel,
     glyph_panel: GlyphPanel,
@@ -105,15 +186,25 @@ impl StudioApp {
     ) -> Self {
         theme::install(context);
         context.set_theme(appearance);
+        let preview = DevicePreview::new(device_source, canvas);
         let mut app = Self {
-            document: Document::new(),
+            document: Document::new(preview.catalog()),
             built: None,
             build_error: None,
             needs_rebuild: true,
             running_build: None,
             built_for_screen: None,
             font_names: FontNames::default(),
-            preview: DevicePreview::new(device_source, canvas),
+            face_fonts: HashMap::new(),
+            face_ids: Vec::new(),
+            running_face_build: None,
+            face_built_for: None,
+            face_error: None,
+            face_screen: None,
+            edits: 0,
+            renaming: None,
+            focus_rename: false,
+            preview,
             font_panel: FontPanel::new(),
             glyph_panel: GlyphPanel::new(),
             status: None,
@@ -132,55 +223,18 @@ impl StudioApp {
         app
     }
 
-    /// Shows the texts and background saved with the project, starting with a line of its
-    /// characters when it has no texts.
+    /// Shows the face's texts and background as the project saves them.
     fn show_project_preview(&mut self) {
-        let project = &mut self.document.project;
-
-        if project.preview_texts.is_empty() {
-            let text: String = project.characters().take(PREVIEW_TEXT_LENGTH).collect();
-            self.preview.reset_layers(&text);
-        } else {
-            self.preview.load_texts(&project.preview_texts);
-        }
-
-        self.preview
-            .load_background(project.preview_background.as_ref());
-        // A starting text isn't an edit, so the project isn't marked as changed.
-        self.preview.save_to_project(project);
+        self.edits += 1;
+        let set = self.document.file.set();
+        self.preview.load_background(&set.background);
+        self.preview.load_face_texts(&set.preview);
+        self.face_screen = self.preview.reference_screen();
     }
 
     fn open_path(&mut self, path: &Path) {
-        match Document::open(path) {
-            Ok(document) => {
-                self.document = document;
-                self.needs_rebuild = true;
-                self.glyph_panel = GlyphPanel::new();
-
-                let opened = format!("Opened {}", path.display());
-                self.status = Some(Status::Info(opened.clone()));
-
-                // The screen it was last previewed on, or else the one it was designed for.
-                let project = &self.document.project;
-                let screen = project
-                    .preview_screen
-                    .clone()
-                    .or_else(|| reference_screen(project).cloned());
-
-                if let Some(screen) = screen
-                    && !self.preview.select_reference_screen(&screen)
-                {
-                    self.status = Some(Status::Warning(format!(
-                        "{opened}. Its screen, {}, isn't in the device list, so a {} screen \
-                         stands in. Install it with the Connect IQ SDK Manager or choose \
-                         another device folder.",
-                        screen.device,
-                        screen.size_label()
-                    )));
-                }
-
-                self.show_project_preview();
-            }
+        match Document::open(path, self.preview.catalog()) {
+            Ok(document) => self.show_document(document, &format!("Opened {}", path.display())),
             Err(error) => {
                 self.status = Some(Status::Error(format!(
                     "Could not open {}: {error:#}",
@@ -188,6 +242,37 @@ impl StudioApp {
                 )));
             }
         }
+    }
+
+    /// Edits `document`, on the watch it was last previewed on, or else the one its first font
+    /// is designed for.
+    fn show_document(&mut self, document: Document, opened: &str) {
+        self.document = document;
+        self.needs_rebuild = true;
+        self.glyph_panel = GlyphPanel::new();
+        self.status = Some(Status::Info(opened.to_owned()));
+
+        let project = &self.document.project;
+        let screen = self
+            .document
+            .file
+            .set()
+            .preview_screen
+            .clone()
+            .or_else(|| reference_screen(project).cloned());
+
+        if let Some(screen) = screen
+            && !self.preview.select_reference_screen(&screen)
+        {
+            self.status = Some(Status::Warning(format!(
+                "{opened}. Its screen, {}, isn't in the device list, so a {} screen stands in. \
+                 Install it with the Connect IQ SDK Manager or choose another device folder.",
+                screen.device,
+                screen.size_label()
+            )));
+        }
+
+        self.show_project_preview();
     }
 
     /// Asks before discarding unsaved changes.
@@ -206,17 +291,15 @@ impl StudioApp {
 
     fn new_document(&mut self) {
         if self.may_discard_changes() {
-            self.document = Document::new();
-            self.needs_rebuild = true;
-            self.glyph_panel = GlyphPanel::new();
-            self.show_project_preview();
+            let document = Document::new(self.preview.catalog());
+            self.show_document(document, "New project");
         }
     }
 
     fn open(&mut self) {
         if self.may_discard_changes()
             && let Some(path) = rfd::FileDialog::new()
-                .add_filter("snowb project", &["sbf", "toml"])
+                .add_filter("Glyphsmith project", &["toml"])
                 .pick_file()
         {
             self.open_path(&path);
@@ -226,21 +309,17 @@ impl StudioApp {
     fn save(&mut self) {
         match self.document.path.clone() {
             Some(path) => self.save_to(&path),
-            None => self.save_as(ProjectFormat::Readable),
+            None => self.save_as(),
         }
     }
 
-    /// Saves under a new name, as readable TOML unless the `.sbf` command was chosen.
-    fn save_as(&mut self, format: ProjectFormat) {
-        let dialog = rfd::FileDialog::new().set_file_name(self.document.file_name_for(format));
+    fn save_as(&mut self) {
         // A `toml` filter would make macOS rename the file to its preferred `.cfg`.
-        let dialog = match format {
-            ProjectFormat::Binary => dialog.add_filter("snowb project", &["sbf"]),
-            ProjectFormat::Readable => dialog,
-        };
-
-        if let Some(path) = dialog.save_file() {
-            self.save_to(&path_in_format(path, format));
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name(self.document.file_name())
+            .save_file()
+        {
+            self.save_to(&project_path(path));
         }
     }
 
@@ -251,37 +330,65 @@ impl StudioApp {
         });
     }
 
-    /// Exports to the project's saved outputs, or asks where to when it has none.
+    /// Builds every font of the project, for every screen it lists.
     fn export(&mut self) {
-        let project = &self.document.project;
-        let outputs = if project.export_outputs.is_empty() {
-            let Some(path) = rfd::FileDialog::new()
-                .add_filter("BMFont", &["fnt"])
-                .set_file_name(format!("{}.fnt", self.document.export_stem()))
-                .save_file()
-            else {
-                return;
-            };
+        self.status = Some(match self.document.file.set().export() {
+            Ok(fonts) => set_export_status(&fonts),
+            Err(error) => Status::Error(format!("Could not export: {error}")),
+        });
+    }
 
-            vec![ExportOutput {
-                path: path.with_extension("").to_string_lossy().into_owned(),
-                font_id: String::new(),
-            }]
-        } else {
-            project.export_outputs.clone()
+    /// Makes a project from `.sbf` files, saved where the person picks, and opens it.
+    fn import_snowb(&mut self) {
+        if !self.may_discard_changes() {
+            return;
+        }
+
+        let Some(files) = rfd::FileDialog::new()
+            .add_filter("snowb project", &["sbf"])
+            .pick_files()
+        else {
+            return;
+        };
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Save the New Project")
+            .set_file_name("face.toml")
+            .save_file()
+        else {
+            return;
+        };
+        let path = project_path(path);
+
+        match Document::import(&files, &path, self.preview.catalog()) {
+            Ok((document, dropped)) => {
+                let opened = format!("Imported {} into {}", files.len(), path.display());
+                self.show_document(document, &opened);
+
+                if !dropped.is_empty() {
+                    self.status = Some(Status::Warning(format!(
+                        "{opened}, leaving out what projects can't hold: {}",
+                        dropped.join("; ")
+                    )));
+                }
+            }
+            Err(error) => {
+                self.status = Some(Status::Error(format!("Could not import: {error:#}")));
+            }
+        }
+    }
+
+    /// Writes each font as a `.sbf` into a folder the person picks.
+    fn export_snowb(&mut self) {
+        let Some(folder) = rfd::FileDialog::new().pick_folder() else {
+            return;
         };
 
-        // Built again here, as the preview's font may still be catching up with an edit.
-        let screen = self.preview.reference_screen();
-        let exported = BitmapFontBuilder::new(&project_for_screen(project, screen.as_ref()))
-            .build()
-            .map_err(|error| error.to_string())
-            .and_then(|font| {
-                export_all(&font, project, &outputs).map_err(|error| error.to_string())
-            });
-
-        self.status = Some(match exported {
-            Ok(exports) => export_status(&exports),
+        self.status = Some(match self.document.file.set().export_snowb(&folder) {
+            Ok(written) => Status::Info(format!(
+                "Wrote {} snowb projects to {}",
+                written.len(),
+                folder.display()
+            )),
             Err(error) => Status::Error(format!("Could not export: {error}")),
         });
     }
@@ -338,14 +445,166 @@ impl StudioApp {
         }
     }
 
+    /// Builds the fonts the face texts use for the previewed screen, as each watch would load
+    /// them, unless they're built already.
+    fn start_face_build(&mut self, ui: &Ui) {
+        let set = self.document.file.set();
+
+        if self.running_face_build.is_some() {
+            return;
+        }
+
+        let screen = self.preview.reference_screen();
+        let mut ids: Vec<String> = self
+            .preview
+            .layers
+            .iter()
+            .filter_map(|layer| layer.font.clone())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        let wanted = FaceBuild {
+            screen: screen.clone(),
+            edits: self.edits,
+            ids: ids.clone(),
+        };
+
+        if self.face_built_for.as_ref() == Some(&wanted) {
+            return;
+        }
+
+        self.face_built_for = Some(wanted);
+        let projects: Vec<(String, Option<Project>)> = ids
+            .into_iter()
+            .map(|id| {
+                let project = screen
+                    .as_ref()
+                    .and_then(|screen| set.font_for_screen(&id, screen))
+                    .map(|(_, project)| project);
+
+                (id, project)
+            })
+            .collect();
+        let (sender, receiver) = channel();
+        let context = ui.ctx().clone();
+
+        thread::spawn(move || {
+            let fonts: FaceFonts = projects
+                .into_iter()
+                .map(|(id, project)| {
+                    let font = match project {
+                        Some(project) => BitmapFontBuilder::new(&project)
+                            .build()
+                            .map_err(|error| error.to_string()),
+                        None => Err(format!("no font is exported as {id}")),
+                    };
+
+                    (id, font)
+                })
+                .collect();
+            let _ = sender.send(fonts);
+            context.request_repaint();
+        });
+
+        self.running_face_build = Some(receiver);
+    }
+
+    fn finish_face_build(&mut self, ui: &Ui) {
+        let Some(fonts) = self
+            .running_face_build
+            .as_ref()
+            .and_then(|receiver| receiver.try_recv().ok())
+        else {
+            return;
+        };
+
+        self.running_face_build = None;
+        let mut errors = Vec::new();
+        self.face_fonts
+            .retain(|id, _| fonts.iter().any(|(built_id, _)| built_id == id));
+
+        for (id, font) in fonts {
+            match font {
+                Ok(font) => match self.face_fonts.get_mut(&id) {
+                    Some(built) => built.replace(font),
+                    None => {
+                        self.face_fonts.insert(id, BuiltFont::new(ui, font));
+                    }
+                },
+                Err(error) => {
+                    self.face_fonts.remove(&id);
+                    errors.push(format!("{id}: {error}"));
+                }
+            }
+        }
+
+        self.face_error = (!errors.is_empty()).then(|| errors.join(", "));
+    }
+
+    /// Places the face texts again on another screen, or else stores where they were moved.
+    fn sync_face_texts(&mut self) {
+        let file = &mut self.document.file;
+
+        if self.preview.reference_screen() != self.face_screen {
+            self.face_screen = self.preview.reference_screen();
+            self.preview.load_face_texts(&file.set().preview);
+
+            // The device opened on isn't a change worth saving, only one picked afterwards.
+            let device = self
+                .face_screen
+                .as_ref()
+                .map(|screen| screen.device.clone());
+            let opened_on = file
+                .set()
+                .preview_screen
+                .as_ref()
+                .map(|screen| &screen.device);
+
+            // A custom size has no name the file could find it by again.
+            if let Some(device) =
+                device.filter(|device| device != "custom" && Some(device) != opened_on)
+            {
+                match file.set_preview_device(&device) {
+                    Ok(()) => self.document.has_unsaved_changes = true,
+                    Err(error) => {
+                        self.status = Some(Status::Error(format!(
+                            "Could not store the device: {error:#}"
+                        )));
+                    }
+                }
+            }
+        } else if !self.preview.background_matches(&file.set().background) {
+            match file.set_background(&self.preview.saved_background()) {
+                Ok(()) => self.document.has_unsaved_changes = true,
+                Err(error) => {
+                    self.status = Some(Status::Error(format!(
+                        "Could not store the background: {error:#}"
+                    )));
+                }
+            }
+        } else if let Some(texts) = self.preview.take_face_texts() {
+            match file.set_preview(&texts) {
+                Ok(()) => self.document.has_unsaved_changes = true,
+                Err(error) => {
+                    self.status = Some(Status::Error(format!(
+                        "Could not store the texts: {error:#}"
+                    )));
+                }
+            }
+        }
+
+        self.face_ids = file.set().font_ids();
+    }
+
     fn run(&mut self, command: Command, ui: &Ui) {
         match command {
             Command::New => self.new_document(),
             Command::Open => self.open(),
             Command::Save => self.save(),
-            Command::SaveAs => self.save_as(ProjectFormat::Readable),
-            Command::SaveAsSnowb => self.save_as(ProjectFormat::Binary),
+            Command::SaveAs => self.save_as(),
+            Command::ImportSnowb => self.import_snowb(),
             Command::Export => self.export(),
+            Command::ExportSnowb => self.export_snowb(),
             Command::ZoomIn => self.preview.zoom_in(),
             Command::ZoomOut => self.preview.zoom_out(),
             Command::ActualSize => self.preview.actual_size(),
@@ -401,17 +660,11 @@ impl StudioApp {
                 .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
         }
 
-        let project = &self.document.project;
         let export_hint = format!(
-            "Write the font for {} (⌘E)",
-            ExportTarget::of(project).label()
+            "Build every font for {} (⌘E)",
+            ExportTarget::of(&self.document.project).label()
         );
-        // Saved outputs export straight away, without asking where.
-        let export_label = if project.export_outputs.is_empty() {
-            "Export…"
-        } else {
-            "Export"
-        };
+        let export_label = "Export";
         // Both sides change the preview, one after the other.
         let preview = RefCell::new(&mut self.preview);
         let appearance = self.appearance;
@@ -440,10 +693,155 @@ impl StudioApp {
         menu_command.or(export_clicked.then_some(Command::Export))
     }
 
+    /// A tab for each font of a project holding several, to pick the one to edit.
+    /// A tab per font, each with a menu to rename, copy or remove it, and a button adding one.
+    fn font_tabs(&mut self, ui: &mut Ui) {
+        let active = self.document.active;
+        let names: Vec<String> = self
+            .document
+            .file
+            .set()
+            .fonts
+            .iter()
+            .map(|font| font.name.clone())
+            .collect();
+        let mut chosen = None;
+        let mut action = None;
+
+        ui.horizontal_wrapped(|ui| {
+            for (index, name) in names.iter().enumerate() {
+                if index == active
+                    && let Some(new_name) = &mut self.renaming
+                {
+                    let response = ui.add(
+                        TextEdit::singleline(new_name)
+                            .desired_width(120.0)
+                            .hint_text(font_title(name)),
+                    );
+
+                    if std::mem::take(&mut self.focus_rename) {
+                        response.request_focus();
+                    }
+
+                    if ui.input(|input| input.key_pressed(Key::Escape)) {
+                        action = Some(TabAction::CancelRename);
+                    } else if response.lost_focus() {
+                        action = Some(TabAction::Change(FontChange::Rename(new_name.clone())));
+                    }
+
+                    continue;
+                }
+
+                let response = ui
+                    .selectable_label(index == active, font_title(name))
+                    .on_hover_text(format!("fonts.{name}"));
+
+                if response.clicked() || response.secondary_clicked() {
+                    chosen = Some(index);
+                }
+
+                if response.double_clicked() {
+                    action = Some(TabAction::StartRename);
+                }
+
+                theme::context_menu(&response, |ui| action = font_menu(ui, &names, index));
+            }
+
+            if ui
+                .add(theme::icon_button("+").small())
+                .on_hover_text("Add a font with the sources and screens of this one")
+                .clicked()
+            {
+                action = Some(TabAction::Change(FontChange::New));
+            }
+        });
+
+        if let Some(index) = chosen.filter(|index| *index != active) {
+            self.document.select_font(index);
+            self.needs_rebuild = true;
+        }
+
+        match action {
+            Some(TabAction::StartRename) => {
+                let index = chosen.unwrap_or(active);
+                self.renaming = Some(font_title(&names[index]));
+                self.focus_rename = true;
+            }
+            Some(TabAction::CancelRename) => self.renaming = None,
+            Some(TabAction::Change(change)) => {
+                self.renaming = None;
+                let renamed_to_nothing =
+                    matches!(&change, FontChange::Rename(name) if name.trim().is_empty());
+
+                if !renamed_to_nothing {
+                    self.change_font(change);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The id the font being edited exports under.
+    fn edited_font_id(&self) -> Option<String> {
+        self.document.project.export_outputs.first().map(output_id)
+    }
+
+    /// What every font of the project is built for.
+    fn target_picker(&mut self, ui: &mut Ui) {
+        let current = ExportTarget::of(&self.document.project);
+        let mut chosen = current;
+
+        theme::property_row(ui, "Format", |ui| {
+            egui::ComboBox::from_id_salt("project target")
+                .selected_text(chosen.label())
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for target in ExportTarget::ALL {
+                        ui.selectable_value(&mut chosen, target, target.label());
+                    }
+                });
+        });
+        theme::caption(ui, "Every font of the project is built for it.");
+
+        if chosen == current {
+            return;
+        }
+
+        match self.document.file.set_target(chosen) {
+            Ok(()) => {
+                self.document.select_font(self.document.active);
+                self.document.has_unsaved_changes = true;
+                self.needs_rebuild = true;
+                self.edits += 1;
+            }
+            Err(error) => {
+                self.status = Some(Status::Error(format!("Could not set the format: {error}")));
+            }
+        }
+    }
+
+    fn change_font(&mut self, change: FontChange) {
+        match self.document.change_font(change) {
+            Ok(()) => {
+                self.needs_rebuild = true;
+                self.edits += 1;
+            }
+            Err(error) => self.status = Some(Status::Error(format!("{error:#}"))),
+        }
+    }
+
     fn navigator(&mut self, ui: &mut Ui) {
+        theme::section(ui, "Project", |ui| self.target_picker(ui));
         theme::section(ui, "Screen", |ui| self.preview.screen_settings(ui));
         theme::section(ui, "Texts", |ui| {
-            self.preview.text_list(ui, self.built.as_ref());
+            let edited_id = self.edited_font_id();
+            let fonts = LayerFonts {
+                edited: self.built.as_ref(),
+                by_id: &self.face_fonts,
+                ids: &self.face_ids,
+                edited_id: edited_id.as_deref(),
+            };
+            self.preview.text_list(ui, &fonts);
         });
         theme::section(ui, "Glyphs", |ui| {
             self.glyph_panel
@@ -457,42 +855,53 @@ impl StudioApp {
         }
     }
 
-    /// The tabs and the settings of the chosen one, returning whether the project changed.
-    fn inspector(&mut self, ui: &mut Ui) -> bool {
+    /// The tabs and the settings of the chosen one, returning what changed in the font.
+    fn inspector(&mut self, ui: &mut Ui) -> Option<InspectorChange> {
         let tabs = InspectorTab::ALL.map(|tab| (tab, tab.label()));
         theme::segmented(ui, &mut self.inspector_tab, &tabs);
         ui.add_space(4.0);
 
         self.font_names.refresh(&self.document.project);
         let font_names = &self.font_names;
+        let edited_id = self.edited_font_id();
+
+        // Panels edit a copy, so what changed can be written to the file first.
+        let mut edited = self.document.project.clone();
 
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| match self.inspector_tab {
                 InspectorTab::Font => {
-                    let design_screen_installed = reference_screen(&self.document.project)
-                        .is_none_or(|reference| self.preview.offers_screen(reference));
-
-                    self.font_panel.ui(
+                    let edits = self.font_panel.ui(
                         ui,
-                        &mut self.document.project,
-                        self.document.path.as_deref(),
+                        &mut edited,
+                        self.document.font(),
                         font_names,
                         self.preview.reference_screen().as_ref(),
-                        design_screen_installed,
-                        self.preview.screen_sizes(),
-                    )
-                }
-                InspectorTab::Glyph => self.glyph_panel.inspector(
-                    ui,
-                    &mut self.document.project,
-                    font_names.names(),
-                    self.built.as_ref(),
-                ),
-                InspectorTab::Text => {
-                    self.preview.text_inspector(ui, self.built.as_ref());
+                    );
 
-                    false
+                    (!edits.is_empty()).then(|| InspectorChange::Settings(edits, edited))
+                }
+                InspectorTab::Glyph => self
+                    .glyph_panel
+                    .inspector(
+                        ui,
+                        &mut edited,
+                        self.document.font(),
+                        font_names.names(),
+                        self.built.as_ref(),
+                    )
+                    .then(|| InspectorChange::Glyphs(edited)),
+                InspectorTab::Text => {
+                    let fonts = LayerFonts {
+                        edited: self.built.as_ref(),
+                        by_id: &self.face_fonts,
+                        ids: &self.face_ids,
+                        edited_id: edited_id.as_deref(),
+                    };
+                    self.preview.text_inspector(ui, &fonts);
+
+                    None
                 }
             })
             .inner
@@ -506,13 +915,16 @@ impl StudioApp {
             .unwrap_or_default();
         let errors = [
             &self.build_error,
+            &self.face_error,
             &self.font_panel.error,
             &self.preview.error,
         ];
 
         let small = |text: &str| RichText::new(text).small();
 
-        for error in errors.into_iter().flatten() {
+        let problems = &self.document.file.set().problems;
+
+        for error in errors.into_iter().flatten().chain(problems) {
             ui.colored_label(ui.visuals().error_fg_color, small(error));
         }
 
@@ -537,49 +949,35 @@ impl StudioApp {
     }
 }
 
-/// Says what an export wrote, warning when another size lost characters or settings.
-fn export_status(exports: &[OutputExport]) -> Status {
-    let messages: Vec<String> = exports.iter().map(output_summary).collect();
-    let message = format!("Exported {}", messages.join("; "));
-    let mut warned: Vec<String> = exports
+/// Says how many fonts and files exporting every font of a project wrote.
+fn set_export_status(fonts: &[SetFontExport]) -> Status {
+    let files: usize = fonts
         .iter()
-        .flat_map(|output| &output.screens)
-        .filter(|screen| !screen.warnings.is_empty())
-        .map(|screen| screen.screen.size_label())
+        .flat_map(|font| &font.outputs)
+        .map(|output| {
+            output.export.written.len()
+                + output
+                    .screens
+                    .iter()
+                    .map(|screen| screen.export.written.len())
+                    .sum::<usize>()
+        })
+        .sum();
+    let message = format!("Exported {} fonts, {files} files", fonts.len());
+    let warned: Vec<&str> = fonts
+        .iter()
+        .filter(|font| !font.warnings.is_empty())
+        .map(|font| font.name.as_str())
         .collect();
-    warned.dedup();
 
     if warned.is_empty() {
         Status::Info(message)
     } else {
-        Status::Warning(format!("{message}, with warnings at {}", warned.join(", ")))
+        Status::Warning(format!(
+            "{message}, with warnings for {}",
+            warned.join(", ")
+        ))
     }
-}
-
-/// What one output wrote, like `time.fnt and time.png, and the same for resources-round-260x260`.
-fn output_summary(output: &OutputExport) -> String {
-    let written: Vec<String> = output
-        .export
-        .written
-        .iter()
-        .map(|path| path.display().to_string())
-        .collect();
-    let mut message = written.join(" and ");
-
-    if let Some(summary) = output.export.fonts_xml_summary() {
-        let _ = write!(message, ", {summary}");
-    }
-
-    if !output.screens.is_empty() {
-        let folders: Vec<String> = output
-            .screens
-            .iter()
-            .map(|screen| resource_folder(&screen.screen))
-            .collect();
-        let _ = write!(message, ", and the same for {}", folders.join(", "));
-    }
-
-    message
 }
 
 /// Where the chosen device source is remembered between launches.
@@ -605,6 +1003,9 @@ impl eframe::App for StudioApp {
             self.start_build(ui);
         }
 
+        self.finish_face_build(ui);
+        self.start_face_build(ui);
+
         self.update_title(ui);
 
         let panel_frame = Frame::side_top_panel(ui.style());
@@ -623,6 +1024,10 @@ impl eframe::App for StudioApp {
         if let Some(command) = toolbar_command {
             self.run(command, ui);
         }
+
+        egui::Panel::top("font tabs")
+            .frame(panel_frame.inner_margin(Margin::symmetric(12, 6)))
+            .show(ui, |ui| self.font_tabs(ui));
 
         egui::Panel::bottom("status")
             .frame(panel_frame.inner_margin(Margin::symmetric(12, 4)))
@@ -643,7 +1048,7 @@ impl eframe::App for StudioApp {
                     .show(ui, |ui| self.navigator(ui));
             });
 
-        let mut project_changed = egui::Panel::right("inspector")
+        let change = egui::Panel::right("inspector")
             .default_size(320.0)
             .min_size(300.0)
             .max_size(480.0)
@@ -659,7 +1064,16 @@ impl eframe::App for StudioApp {
                 ScrollArea::both()
                     .id_salt("preview")
                     .auto_shrink([false, false])
-                    .show(ui, |ui| self.preview.canvas(ui, self.built.as_ref()));
+                    .show(ui, |ui| {
+                        let edited_id = self.edited_font_id();
+                        let fonts = LayerFonts {
+                            edited: self.built.as_ref(),
+                            by_id: &self.face_fonts,
+                            ids: &self.face_ids,
+                            edited_id: edited_id.as_deref(),
+                        };
+                        self.preview.canvas(ui, &fonts);
+                    });
             });
 
         // Picking something shows its settings, like selecting a layer in a design app.
@@ -674,24 +1088,24 @@ impl eframe::App for StudioApp {
             ui.ctx().request_repaint();
         }
 
-        if let Some(target) = self.preview.take_picked_target()
-            && ExportTarget::of(&self.document.project) != target
-        {
-            target.set_on(&mut self.document.project);
-            project_changed = true;
-        }
+        if let Some(change) = change {
+            let stored = match change {
+                InspectorChange::Settings(edits, edited) => self.document.apply(&edits, &edited),
+                InspectorChange::Glyphs(edited) => self.document.apply_glyphs(&edited),
+            };
 
-        // Texts and the background are saved with the project, but changing them needs no rebuild.
-        if !self.preview.matches_project(&self.document.project) {
-            self.preview.save_to_project(&mut self.document.project);
-            self.document.has_unsaved_changes = true;
-        }
+            if let Err(error) = stored {
+                self.status = Some(Status::Error(format!(
+                    "Could not apply the change: {error:#}"
+                )));
+            }
 
-        if project_changed {
-            self.document.has_unsaved_changes = true;
             self.needs_rebuild = true;
+            self.edits += 1;
             ui.ctx().request_repaint();
         }
+
+        self.sync_face_texts();
 
         color_field::update(ui.ctx());
     }

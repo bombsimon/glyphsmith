@@ -263,14 +263,8 @@ message Project {
   // named after its shape and size. Only the size and shape are used.
   repeated ReferenceScreen exportScreens = 1001;
 
-  // Texts placed on the preview screen, so a project reopens showing what it was designed with.
-  repeated PreviewText previewTexts = 1002;
-
-  // What the preview screen shows behind the texts.
-  PreviewBackground previewBackground = 1003;
-
-  // The screen the project was last previewed on, which it opens on again.
-  ReferenceScreen previewScreen = 1004;
+  // Retired: the face preview lives in the project file.
+  reserved 1002, 1003, 1004;
 
   // Where exports go, each built for the design screen and every export screen.
   repeated ExportOutput exportOutputs = 1005;
@@ -290,29 +284,3 @@ message ExportOutput {
   string fontId = 2;
 }
 
-message PreviewBackground {
-  // A CSS colour like the texts', or the screen's own colour when empty.
-  string color = 1;
-
-  // A PNG drawn over the colour, like a watch face design. Relative to the project file when
-  // it's in the same folder or below.
-  string imagePath = 2;
-}
-
-// A text on the preview screen, positioned like a Connect IQ `drawText` call.
-message PreviewText {
-  string text = 1;
-
-  int32 x = 2;
-
-  int32 y = 3;
-
-  // A CSS colour the way snowb writes them, such as "rgba(255,255,255,1)".
-  string color = 4;
-
-  // "left", "center" or "right", left when empty.
-  string justify = 5;
-
-  // Centres the text on `y`, like `TEXT_JUSTIFY_VCENTER`.
-  bool verticalCenter = 6;
-}

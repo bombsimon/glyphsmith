@@ -12,9 +12,15 @@ pub fn color_from_css(text: &str) -> Color32 {
     })
 }
 
-/// Writes a colour the way snowb stores it, such as `rgba(255,255,255,1)`.
+/// Writes a colour as a project file does, `#ff8000`, or with its opacity as
+/// `rgba(255,128,0,0.5)` when it's see-through.
 pub fn color_to_css(color: Color32) -> String {
     let [red, green, blue, alpha] = color.to_srgba_unmultiplied();
+
+    if alpha == u8::MAX {
+        return format!("#{red:02x}{green:02x}{blue:02x}");
+    }
+
     let opacity = (alpha as f32 / 255.0 * 100.0).round() / 100.0;
 
     format!("rgba({red},{green},{blue},{opacity})")
@@ -76,7 +82,7 @@ mod tests {
     fn round_trips_colors_through_css() {
         let color = Color32::from_rgba_unmultiplied(255, 128, 0, 255);
 
-        assert_eq!(color_to_css(color), "rgba(255,128,0,1)");
+        assert_eq!(color_to_css(color), "#ff8000");
         assert_eq!(color_from_css(&color_to_css(color)), color);
         assert_eq!(color_from_css("tomato"), Color32::WHITE);
     }

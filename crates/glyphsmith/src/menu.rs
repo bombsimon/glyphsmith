@@ -10,8 +10,11 @@ pub enum Command {
     Open,
     Save,
     SaveAs,
-    SaveAsSnowb,
+    /// Makes a project from snowb `.sbf` files.
+    ImportSnowb,
     Export,
+    /// Writes each font as a snowb `.sbf`.
+    ExportSnowb,
     ZoomIn,
     ZoomOut,
     ActualSize,
@@ -22,13 +25,14 @@ pub enum Command {
 }
 
 impl Command {
-    const FILE: [Self; 6] = [
+    const FILE: [Self; 7] = [
         Self::New,
         Self::Open,
         Self::Save,
         Self::SaveAs,
-        Self::SaveAsSnowb,
+        Self::ImportSnowb,
         Self::Export,
+        Self::ExportSnowb,
     ];
     const VIEW: [Self; 4] = [
         Self::ZoomIn,
@@ -56,8 +60,9 @@ impl Command {
             Self::Open => "Open…",
             Self::Save => "Save",
             Self::SaveAs => "Save As…",
-            Self::SaveAsSnowb => "Save as snowb Project…",
-            Self::Export => "Export…",
+            Self::ImportSnowb => "Import snowb Projects…",
+            Self::Export => "Export",
+            Self::ExportSnowb => "Export as snowb Projects…",
             Self::ZoomIn => "Zoom In",
             Self::ZoomOut => "Zoom Out",
             Self::ActualSize => "Actual Size",
@@ -84,7 +89,10 @@ impl Command {
             Self::ActualSize => (command, Key::Num0),
             Self::ZoomToFit => (command, Key::Num9),
             Self::Quit => (command, Key::Q),
-            Self::SaveAsSnowb | Self::Appearance(_) | Self::InstallCommandLineTool => {
+            Self::ImportSnowb
+            | Self::ExportSnowb
+            | Self::Appearance(_)
+            | Self::InstallCommandLineTool => {
                 return None;
             }
         };
@@ -184,7 +192,7 @@ impl Menu {
             }
 
             ui.separator();
-            ui.menu_button("Appearance", |ui| {
+            theme::submenu_button(ui, "Appearance", |ui| {
                 for command in Command::APPEARANCES {
                     let selected = command == Command::Appearance(appearance);
 
@@ -343,9 +351,10 @@ mod native {
                     &PredefinedMenuItem::close_window(None),
                     &Self::item(Command::Save),
                     &Self::item(Command::SaveAs),
-                    &Self::item(Command::SaveAsSnowb),
                     &PredefinedMenuItem::separator(),
+                    &Self::item(Command::ImportSnowb),
                     &Self::item(Command::Export),
+                    &Self::item(Command::ExportSnowb),
                 ],
             )?;
             let appearance_entries: Vec<&dyn muda::IsMenuItem> = appearance_items
