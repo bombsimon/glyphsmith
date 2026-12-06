@@ -20,6 +20,7 @@ use glyphsmith_core::screen_scale::{reference_screen, scale_for_screen};
 use glyphsmith_core::target::ExportTarget;
 
 use crate::atlas::BuiltFont;
+use crate::color_field;
 use crate::command_line_tool;
 use crate::document::{Document, path_in_format};
 use crate::font_names::FontNames;
@@ -662,5 +663,7 @@ impl eframe::App for StudioApp {
             self.needs_rebuild = true;
             ui.ctx().request_repaint();
         }
+
+        color_field::update(ui.ctx());
     }
 }

@@ -1,5 +1,6 @@
 mod app;
 mod atlas;
+mod color_field;
 mod command_line_tool;
 mod device_art;
 mod document;

@@ -13,6 +13,7 @@ use glyphsmith_core::sbf::{PreviewBackground, PreviewText, Project, ReferenceScr
 use glyphsmith_core::target::ExportTarget;
 
 use crate::atlas::BuiltFont;
+use crate::color_field;
 use crate::device_art;
 use crate::text_input::{SearchKey, color_from_css, color_to_css};
 use crate::theme;
@@ -780,11 +781,7 @@ impl DevicePreview {
         }
 
         theme::property_row(ui, "Background", |ui| {
-            egui::color_picker::color_edit_button_srgba(
-                ui,
-                &mut self.background_color,
-                egui::color_picker::Alpha::Opaque,
-            );
+            color_field::color_field(ui, &mut self.background_color);
 
             if let Some(image) = &self.background_image {
                 if ui
@@ -814,13 +811,9 @@ impl DevicePreview {
         theme::property_row(ui, "Canvas", |ui| {
             let mut color = self.canvas_color(ui);
 
-            if egui::color_picker::color_edit_button_srgba(
-                ui,
-                &mut color,
-                egui::color_picker::Alpha::Opaque,
-            )
-            .on_hover_text("The colour around the device")
-            .changed()
+            if color_field::color_field(ui, &mut color)
+                .on_hover_text("The colour around the device")
+                .changed()
             {
                 self.canvas.color = Some([color.r(), color.g(), color.b()]);
             }
@@ -1363,11 +1356,7 @@ impl DevicePreview {
         theme::section(ui, "Text", |ui| {
             ui.add(egui::TextEdit::singleline(&mut layer.text).desired_width(f32::INFINITY));
             theme::property_row(ui, "Colour", |ui| {
-                egui::color_picker::color_edit_button_srgba(
-                    ui,
-                    &mut layer.color,
-                    egui::color_picker::Alpha::Opaque,
-                );
+                color_field::color_field(ui, &mut layer.color);
             });
         });
 

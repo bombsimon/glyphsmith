@@ -15,6 +15,7 @@ use glyphsmith_core::sbf::{Fill, Font, FontResource, Project, ReferenceScreen};
 use glyphsmith_core::screen_scale::{reference_screen, scale_for_screen};
 use glyphsmith_core::target::ExportTarget;
 
+use crate::color_field;
 use crate::font_names::FontNames;
 use crate::font_picker::InstalledFontPicker;
 use crate::text_input::{color_from_css, color_to_css};
@@ -767,12 +768,7 @@ impl FontPanel {
     /// Edits a solid fill colour. Gradients and patterns become solid once edited.
     fn color_button(ui: &mut Ui, fill: &mut Fill) -> bool {
         let mut color = color_from_css(&fill.color);
-        let changed = egui::color_picker::color_edit_button_srgba(
-            ui,
-            &mut color,
-            egui::color_picker::Alpha::Opaque,
-        )
-        .changed();
+        let changed = color_field::color_field(ui, &mut color).changed();
 
         if changed {
             fill.r#type = SOLID_FILL;
