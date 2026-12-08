@@ -11,7 +11,7 @@ use eframe::egui::{
     self, Frame, Id, Key, Margin, RichText, ScrollArea, Sense, TextEdit, ThemePreference, Ui, Vec2,
     ViewportCommand,
 };
-use glyphsmith_core::bmfont::{BitmapFont, BitmapFontBuilder};
+use glyphsmith_core::bmfont::{BitmapFont, BitmapFontBuilder, BuildError};
 use glyphsmith_core::device::DeviceSource;
 use glyphsmith_core::font_set::snowb::screen_name;
 use glyphsmith_core::font_set::{SetFontExport, font_title, output_id};
@@ -146,7 +146,7 @@ struct FaceBuild {
     ids: Vec<String>,
 }
 
-type FaceFonts = Vec<(String, Result<BitmapFont, String>)>;
+type FaceFonts = Vec<(String, Result<BitmapFont, Option<String>>)>;
 
 /// The project as built for a screen, or as it is when it doesn't scale.
 fn project_for_screen<'a>(
@@ -165,7 +165,7 @@ pub struct StudioApp {
     build_error: Option<String>,
     needs_rebuild: bool,
     /// A build running in the background, as large fonts take long enough to stutter typing.
-    running_build: Option<Receiver<Result<BitmapFont, String>>>,
+    running_build: Option<Receiver<Result<BitmapFont, Option<String>>>>,
     /// The screen the current font was built for, so a new device size rebuilds it.
     built_for_screen: Option<ReferenceScreen>,
     font_names: FontNames,
@@ -474,7 +474,7 @@ impl StudioApp {
         thread::spawn(move || {
             let font = BitmapFontBuilder::new(&project)
                 .build()
-                .map_err(|error| error.to_string());
+                .map_err(reported_error);
             let _ = sender.send(font);
             context.request_repaint();
         });
@@ -505,7 +505,7 @@ impl StudioApp {
             }
             Err(error) => {
                 self.built = None;
-                self.build_error = Some(error);
+                self.build_error = error;
             }
         }
     }
@@ -560,8 +560,8 @@ impl StudioApp {
                     let font = match project {
                         Some(project) => BitmapFontBuilder::new(&project)
                             .build()
-                            .map_err(|error| error.to_string()),
-                        None => Err(format!("no font is exported as {id}")),
+                            .map_err(reported_error),
+                        None => Err(Some(format!("no font is exported as {id}"))),
                     };
 
                     (id, font)
@@ -598,7 +598,13 @@ impl StudioApp {
                 },
                 Err(error) => {
                     self.face_fonts.remove(&id);
-                    errors.push(format!("{id}: {error}"));
+
+                    // The edited font's own build already says what's wrong with it.
+                    if let Some(error) = error
+                        && Some(&error) != self.build_error.as_ref()
+                    {
+                        errors.push(format!("{id}: {error}"));
+                    }
                 }
             }
         }
@@ -1013,6 +1019,15 @@ impl StudioApp {
                 ui.colored_label(theme::secondary_text_color(ui), small("Ready"));
             }
         }
+    }
+}
+
+/// What a failed build tells the user, which is nothing for a font that has no font file
+/// yet, like a new project's, since the inspector already offers to add one.
+fn reported_error(error: BuildError) -> Option<String> {
+    match error {
+        BuildError::NoFont => None,
+        error => Some(error.to_string()),
     }
 }
 
