@@ -230,7 +230,9 @@ gsmith export face.toml -o snowb            # each font as a .sbf
 ```
 
 Import makes a font of each `.sbf`, writes embedded fonts next to the project
-and says what a project can't hold, like gradients and shadows. Export writes
+and says what a project can't hold, like gradients and shadows. Each line of
+snowb's preview text becomes a text on the face. In the studio, an import
+opens unsaved, and its embedded fonts are written when it's first saved. Export writes
 each font at its design size, which snowb opens as designed.
 
 A font file is found relative to the project, and an installed font by its

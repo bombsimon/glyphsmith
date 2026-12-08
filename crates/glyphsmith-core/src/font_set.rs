@@ -1676,11 +1676,38 @@ impl FontSetDocument {
 
     /// Writes the file to `path`, with the paths in it changed to start from there.
     pub fn save_as(&mut self, path: &Path) -> Result<(), FontSetError> {
+        self.save_to(path, false)
+    }
+
+    /// Saves at `path` like [`Self::save_as`], bringing along the files kept in the project's
+    /// current folder, like font files an import wrote to a temporary one.
+    pub fn save_as_with_files(&mut self, path: &Path) -> Result<(), FontSetError> {
+        self.save_to(path, true)
+    }
+
+    fn save_to(&mut self, path: &Path, bring_files: bool) -> Result<(), FontSetError> {
         let folder = path.parent().unwrap_or(Path::new("")).to_path_buf();
+
+        if bring_files && folder != self.folder {
+            for relative in self.files_inside_folder() {
+                let target = folder.join(&relative);
+
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+
+                fs::copy(self.folder.join(&relative), target)?;
+            }
+        }
 
         if folder != self.folder {
             let old_folder = self.folder.clone();
             let moved = |relative: &str| {
+                // Files brought along keep their place beside the project.
+                if bring_files && is_inside(relative) {
+                    return relative.to_owned();
+                }
+
                 let moved = crate::paths::normalize(&absolute(&old_folder).join(relative));
 
                 portable_path(&moved, &absolute(&folder))
@@ -1700,6 +1727,18 @@ impl FontSetDocument {
         }
 
         Ok(fs::write(path, self.text())?)
+    }
+
+    /// The files the project names inside its own folder, relative to it.
+    fn files_inside_folder(&mut self) -> Vec<PathBuf> {
+        let folder = self.folder.clone();
+
+        file_paths_mut(&mut self.document)
+            .into_iter()
+            .filter_map(|path| path.as_str().map(str::to_owned))
+            .filter(|relative| is_inside(relative) && folder.join(relative).is_file())
+            .map(PathBuf::from)
+            .collect()
     }
 
     fn has_font(&self, name: &str) -> bool {
@@ -1922,6 +1961,19 @@ fn portable_path(path: &Path, folder: &Path) -> String {
 
 /// The path with links followed where it exists, so stepping up with `..` lands where it
 /// looks like it does.
+/// Whether a path the file holds stays inside the project's folder.
+fn is_inside(relative: &str) -> bool {
+    let path = Path::new(relative);
+
+    !path.is_absolute()
+        && path.components().all(|component| {
+            matches!(
+                component,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        })
+}
+
 fn absolute(path: &Path) -> PathBuf {
     fs::canonicalize(path)
         .or_else(|_| std::path::absolute(path))

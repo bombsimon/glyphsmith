@@ -153,7 +153,10 @@ snapping and centre lines, is a studio preference and never in the file.
 **Import** turns `.sbf` files into fonts of a project, one font per file.
 Embedded font files are written next to the project and listed as `sources`.
 Settings the format can't hold, like gradients, shadows and page layout, are
-dropped and listed.
+dropped and listed. snowb's preview text becomes texts on the face.
+
+The studio imports into an unsaved project. Embedded fonts wait in a
+temporary folder until the first save copies them next to the project.
 
 **Export** writes one `.sbf` per font at its design size, which snowb opens
 as designed.

@@ -17,6 +17,8 @@ glyphsmith-core.workspace = true
 eframe = { version = "0.38.0", features = ["persistence"] }
 rfd = "0.18.0"
 serde.workspace = true
+# Where an import keeps the font files it wrote until the project is saved.
+tempfile.workspace = true
 tiny-skia.workspace = true
 toml = "1.2.3"
 
@@ -28,9 +30,6 @@ muda = { version = "0.22.1", default-features = false }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101.0", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
 winreg = "0.56.0"
-
-[dev-dependencies]
-tempfile.workspace = true
 
 # Installers and app bundles. See https://docs.crabnebula.dev/packager/
 [package.metadata.packager]

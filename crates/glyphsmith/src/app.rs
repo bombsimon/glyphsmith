@@ -415,18 +415,12 @@ impl StudioApp {
         else {
             return;
         };
-        let Some(path) = rfd::FileDialog::new()
-            .set_title("Save the New Project")
-            .set_file_name("face.toml")
-            .save_file()
-        else {
-            return;
-        };
-        let path = project_path(path);
-
-        match Document::import(&files, &path, self.preview.catalog()) {
+        match Document::import(&files, self.preview.catalog()) {
             Ok((document, dropped)) => {
-                let opened = format!("Imported {} into {}", files.len(), path.display());
+                let opened = match files.len() {
+                    1 => "Imported 1 snowb project".to_owned(),
+                    count => format!("Imported {count} snowb projects"),
+                };
                 self.show_document(document, &opened);
 
                 if !dropped.is_empty() {

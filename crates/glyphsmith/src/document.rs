@@ -1,6 +1,5 @@
 //! The open project, the font being edited in it, and reading and writing it to disk.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -57,6 +56,8 @@ pub struct Document {
     pub file: FontSetDocument,
     /// The font being edited, by its place in the file.
     pub active: usize,
+    /// Where an unsaved import keeps the font files it wrote, which saving brings along.
+    staging: Option<tempfile::TempDir>,
 }
 
 impl Document {
@@ -71,18 +72,18 @@ impl Document {
         Ok(Self::editing(file, Some(path.to_path_buf())))
     }
 
-    /// Makes a project at `path` with a font for each `.sbf` file and opens it, returning what
-    /// the files held that the project couldn't.
-    pub fn import(
-        files: &[PathBuf],
-        path: &Path,
-        catalog: &DeviceCatalog,
-    ) -> Result<(Self, Vec<String>)> {
-        let folder = path.parent().unwrap_or(Path::new(""));
-        let imported = snowb::import(files, folder)?;
-        fs::write(path, &imported.text).with_context(|| format!("writing {}", path.display()))?;
+    /// Makes an unsaved project with a font for each `.sbf` file, returning what the files
+    /// held that the project couldn't.
+    pub fn import(files: &[PathBuf], catalog: &DeviceCatalog) -> Result<(Self, Vec<String>)> {
+        let staging = tempfile::tempdir().context("making a folder for the imported fonts")?;
+        let imported = snowb::import(files, staging.path())?;
+        let file =
+            FontSetDocument::from_text(&imported.text, staging.path().to_path_buf(), catalog)?;
+        let mut document = Self::editing(file, None);
+        document.has_unsaved_changes = true;
+        document.staging = Some(staging);
 
-        Ok((Self::open(path, catalog)?, imported.dropped))
+        Ok((document, imported.dropped))
     }
 
     fn editing(file: FontSetDocument, path: Option<PathBuf>) -> Self {
@@ -92,6 +93,7 @@ impl Document {
             has_unsaved_changes: false,
             file,
             active: 0,
+            staging: None,
         }
     }
 
@@ -228,7 +230,13 @@ impl Document {
 
     /// Saves the project, with the paths in it changed to start from the new place.
     pub fn save_as(&mut self, path: &Path) -> Result<()> {
-        self.file.save_as(path)?;
+        if self.staging.is_some() {
+            self.file.save_as_with_files(path)?;
+            self.staging = None;
+        } else {
+            self.file.save_as(path)?;
+        }
+
         self.path = Some(path.to_path_buf());
         self.has_unsaved_changes = false;
 
@@ -274,7 +282,12 @@ pub fn project_path(path: PathBuf) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use glyphsmith_core::sbf;
+
     use super::*;
+    use crate::test_support::sample_project;
 
     const FACE: &str = "output = \"resources/fonts\"\n\n[screens.watch]\ndesign = \"round-454x454\"\n\n\
                         [fonts.time]\nscreens = \"watch\"\ntext = \"0123\"\nsize = 80\n\n\
@@ -369,6 +382,33 @@ mod tests {
             .unwrap();
 
         assert!(!document.file.set().defaults.contains_key("spacing"));
+    }
+
+    #[test]
+    fn imports_unsaved_and_brings_the_embedded_fonts_along_when_saved() {
+        let source = tempfile::tempdir().unwrap();
+        let sbf_path = source.path().join("clock.sbf");
+        fs::write(&sbf_path, sbf::encode(&sample_project())).unwrap();
+
+        let (mut document, _) = Document::import(&[sbf_path], &DeviceCatalog::default()).unwrap();
+
+        assert_eq!(document.path, None);
+        assert!(document.has_unsaved_changes);
+        assert_eq!(
+            fs::read_dir(source.path()).unwrap().count(),
+            1,
+            "nothing is written beside the .sbf"
+        );
+
+        let saved_in = tempfile::tempdir().unwrap();
+        let path = saved_in.path().join("face.toml");
+        document.save_as(&path).unwrap();
+        let reopened = Document::open(&path, &DeviceCatalog::default()).unwrap();
+        let fonts = &reopened.project.font().unwrap().fonts;
+
+        assert!(saved_in.path().join("fonts").is_dir());
+        assert!(!fonts.is_empty() && fonts.iter().all(|font| !font.is_missing()));
+        assert!(!fs::read_to_string(&path).unwrap().contains(".tmp"));
     }
 
     #[test]
