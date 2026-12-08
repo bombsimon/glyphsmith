@@ -11,8 +11,8 @@
 [![License: MIT][license-badge]][MIT]
 
 Turn any TrueType or OpenType font into a bitmap font and see it on the exact
-screen it's for before you build. Export for Garmin Connect IQ, Playdate, or
-any game engine that reads BMFont.
+screen it's for before you build. Export for [Garmin Connect IQ][ciq],
+[Playdate], or any game engine that reads [BMFont].
 
 ![The Glyphsmith studio previewing a heart rate font on a Forerunner 965][screenshot]
 
@@ -367,6 +367,9 @@ and will be removed if they ask.
 [ci]: https://github.com/bombsimon/glyphsmith/actions/workflows/ci.yml
 [ci-badge]: https://github.com/bombsimon/glyphsmith/actions/workflows/ci.yml/badge.svg
 [license-badge]: https://img.shields.io/badge/license-MIT-blue.svg
+[ciq]: https://developer.garmin.com/connect-iq/overview/
+[Playdate]: https://play.date/
+[BMFont]: https://www.angelcode.com/products/bmfont/
 [Connect IQ SDK Manager]: https://developer.garmin.com/connect-iq/sdk/
 [DESIGN.md]: docs/DESIGN.md
 [examples]: examples/README.md
