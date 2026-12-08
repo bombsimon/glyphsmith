@@ -573,16 +573,20 @@ impl FontSet {
                 .export_outputs
                 .iter()
                 .any(|output| output_id(output) == id);
+            if !exports_id {
+                continue;
+            }
+
+            // Without a design screen it's built once at its own size, which every watch
+            // without a folder of its own loads.
             let Some(design) = project
                 .font()
                 .and_then(|font| font.reference_screen.as_ref())
             else {
+                fallback.get_or_insert_with(|| (index, project.clone()));
+
                 continue;
             };
-
-            if !exports_id {
-                continue;
-            }
 
             let in_own_folder = project
                 .export_screens
@@ -2316,6 +2320,25 @@ outputs = ["date", { file = "date_large", id = "Big" }]
             "unlisted gets the fallback"
         );
         assert_eq!(found("Time", &round(454)), None);
+    }
+
+    #[test]
+    fn finds_a_font_built_for_no_screen_on_every_watch() {
+        let set = parse(
+            r#"
+            output = "resources/fonts"
+
+            [fonts.test]
+            sources = [{ installed = "Helvetica" }]
+            size = 34
+            "#,
+        )
+        .unwrap();
+        let screen = ReferenceScreen::parse_qualified("round-454x454").unwrap();
+        let (index, project) = set.font_for_screen("Test", &screen).unwrap();
+
+        assert_eq!(index, 0);
+        assert_eq!(project.font().unwrap().size, 34);
     }
 
     #[test]
