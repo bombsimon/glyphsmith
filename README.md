@@ -201,7 +201,7 @@ glyphsmith face.toml          # open a project
   previewed watch would load under its id. Drag texts into place: they snap
   to the screen's centre and to the edges and centres of other texts, with a
   guide showing what they line up with. Hold ⌘ (Ctrl elsewhere) to place
-  freely. Clicking a
+  freely. The arrow keys move the selected text a pixel, or ten with Shift. Clicking a
   text edits the font it's drawn in.
 - **Inspector** (right), about the font being edited:
   - **Font**: how it looks. A dot marks a setting the font sets itself, and

@@ -24,6 +24,8 @@ use crate::theme;
 const BARE_SCREEN_MARGIN: f32 = 24.0;
 /// How close a dragged text comes to lining up before it snaps, in points on screen.
 const SNAP_DISTANCE: f32 = 6.0;
+/// How many pixels an arrow key moves a text while holding Shift.
+const SHIFT_NUDGE: i32 = 10;
 /// Guides stand out against any face, like the pink guides of design apps.
 const GUIDE_COLOR: Color32 = Color32::from_rgb(0xFF, 0x2D, 0x8A);
 const MIN_ZOOM: f32 = 0.25;
@@ -157,6 +159,31 @@ impl ScreenMapping {
     fn to_screen(&self, position: Pos2) -> Vec2 {
         (position - self.screen_rect.min) / self.zoom
     }
+}
+
+/// How far the arrow keys pressed this frame move a text, taking the presses so they don't
+/// also move focus between controls.
+fn nudge(input: &mut egui::InputState) -> (i32, i32) {
+    let mut moved = (0, 0);
+
+    // Shift first, as a plain press matches one holding Shift too.
+    for (modifiers, step) in [
+        (egui::Modifiers::SHIFT, SHIFT_NUDGE),
+        (egui::Modifiers::NONE, 1),
+    ] {
+        for (key, direction) in [
+            (egui::Key::ArrowLeft, (-1, 0)),
+            (egui::Key::ArrowRight, (1, 0)),
+            (egui::Key::ArrowUp, (0, -1)),
+            (egui::Key::ArrowDown, (0, 1)),
+        ] {
+            let presses = input.count_and_consume_key(modifiers, key) as i32;
+            moved.0 += direction.0 * step * presses;
+            moved.1 += direction.1 * step * presses;
+        }
+    }
+
+    moved
 }
 
 /// How the canvas around the device looks, remembered between launches.
@@ -1113,6 +1140,7 @@ impl DevicePreview {
         }
 
         self.handle_dragging(&response, &mapping, fonts);
+        self.nudge_selected(ui);
         self.paint_selection(&painter, &mapping, fonts, theme::accent_color(ui));
         Self::paint_guides(&painter, &mapping, &self.guides);
     }
@@ -1210,6 +1238,25 @@ impl DevicePreview {
             self.dragged_layer = None;
             self.guides.clear();
         }
+    }
+
+    /// Moves the selected text a pixel with the arrow keys, or ten holding Shift, unless a
+    /// field is being typed in.
+    fn nudge_selected(&mut self, ui: &Ui) {
+        let Some(layer) = self
+            .selected_layer
+            .and_then(|index| self.layers.get_mut(index))
+        else {
+            return;
+        };
+
+        if ui.ctx().egui_wants_keyboard_input() {
+            return;
+        }
+
+        let (dx, dy) = ui.input_mut(nudge);
+        layer.x += dx;
+        layer.y += dy;
     }
 
     /// Moves the dragged text to where it's been dragged, snapped to what it lines up with
@@ -1552,6 +1599,31 @@ mod tests {
 
     use super::*;
     use crate::test_support::sample_project;
+
+    #[test]
+    fn arrow_keys_nudge_a_pixel_or_ten_holding_shift() {
+        let press = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let input = egui::RawInput {
+            events: vec![
+                press(egui::Key::ArrowRight, egui::Modifiers::NONE),
+                press(egui::Key::ArrowRight, egui::Modifiers::NONE),
+                press(egui::Key::ArrowUp, egui::Modifiers::SHIFT),
+            ],
+            ..Default::default()
+        };
+        let mut moved = (0, 0);
+        let mut output =
+            egui::Context::default().run_pass(input, |context| moved = context.input_mut(nudge));
+        output.textures_delta.clear();
+
+        assert_eq!(moved, (2, -10));
+    }
 
     fn sample_font() -> BitmapFont {
         BitmapFontBuilder::new(&sample_project()).build().unwrap()

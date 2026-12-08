@@ -113,40 +113,40 @@ outputs = ["info"]
 [[preview]]
 font = "Hour"
 text = "13"
-x = 0.363
-y = 0.487
+x = 0.368
+y = 0.5
 
 [[preview]]
 font = "Minute"
 text = "37"
-x = 0.588
-y = 0.575
+x = 0.59
+y = 0.59
 color = "#ffcb00"
 
 [[preview]]
 font = "Date"
 text = "13 DEC 2026"
 x = 0.5
-y = 0.919
-color = "#dee359"
+y = 0.901
+color = "#ffcb00"
 
 [[preview]]
 font = "Info"
 text = "S A T U R D A Y"
-x = 0.72
-y = 0.672
+x = 0.507
+y = 0.696
 color = "#ffce00"
 
 [[preview]]
 font = "Info"
 text = "@#$^&*()-<>"
-x = 0.542
-y = 0.74
+x = 0.5
+y = 0.264
 color = "#ffce00"
 
 [[preview]]
 font = "Info"
 text = "! 1337"
 x = 0.507
-y = 0.8
+y = 0.813
 color = "#ffce00"
