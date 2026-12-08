@@ -9,6 +9,9 @@ use glyphsmith_core::character;
 
 use crate::theme;
 
+/// Room around the page for the marker of a selected glyph.
+const PAGE_INSET: f32 = 3.0;
+
 /// Room for a glyph in the sidebar's grid, about the size of a large icon.
 pub const GLYPH_TILE_SIZE: f32 = 44.0;
 const GLYPH_TILE_INSET: f32 = 6.0;
@@ -57,14 +60,19 @@ impl BuiltFont {
     pub fn page_view(&self, ui: &mut Ui, selected: &mut Option<char>) {
         let font = &self.font;
         let page_size = vec2(font.page.width as f32, font.page.height as f32);
-        let scale = (ui.available_width() / page_size.x).clamp(0.25, 4.0);
-        let (response, painter) = ui.allocate_painter(page_size * scale, Sense::click());
+        let scale = ((ui.available_width() - 2.0 * PAGE_INSET) / page_size.x).clamp(0.25, 4.0);
+        let (response, painter) = ui.allocate_painter(
+            page_size * scale + Vec2::splat(2.0 * PAGE_INSET),
+            Sense::click(),
+        );
+        // Inset so the marker around a glyph on the page's edge isn't cut off.
+        let page_rect = response.rect.shrink(PAGE_INSET);
         let full_uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        painter.rect_filled(response.rect, 0.0, Color32::BLACK);
-        painter.image(self.texture.id(), response.rect, full_uv, Color32::WHITE);
+        painter.rect_filled(page_rect, 0.0, Color32::BLACK);
+        painter.image(self.texture.id(), page_rect, full_uv, Color32::WHITE);
         let glyph_rect = |glyph: &BitmapGlyph| {
             Rect::from_min_size(
-                response.rect.min + vec2(glyph.x as f32, glyph.y as f32) * scale,
+                page_rect.min + vec2(glyph.x as f32, glyph.y as f32) * scale,
                 vec2(glyph.width as f32, glyph.height as f32) * scale,
             )
         };

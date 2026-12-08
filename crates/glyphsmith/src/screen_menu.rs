@@ -101,7 +101,10 @@ mod tests {
         assert!(names.contains(&"round-454x454"));
         assert_eq!(
             names.len(),
-            names.iter().collect::<std::collections::BTreeSet<_>>().len()
+            names
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
         );
 
         let shared = ScreenChoice {
