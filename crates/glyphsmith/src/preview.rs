@@ -16,11 +16,16 @@ use glyphsmith_core::sbf::ReferenceScreen;
 use crate::atlas::BuiltFont;
 use crate::color_field;
 use crate::device_art;
+use crate::snap::{Guide, snap};
 use crate::text_input::{SearchKey, color_from_css};
 use crate::theme;
 
 /// Space around the screen when a device has no artwork to frame it.
 const BARE_SCREEN_MARGIN: f32 = 24.0;
+/// How close a dragged text comes to lining up before it snaps, in points on screen.
+const SNAP_DISTANCE: f32 = 6.0;
+/// Guides stand out against any face, like the pink guides of design apps.
+const GUIDE_COLOR: Color32 = Color32::from_rgb(0xFF, 0x2D, 0x8A);
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 4.0;
 /// Fitting never enlarges past real size, where screen pixels match the watch.
@@ -310,8 +315,12 @@ pub struct DevicePreview {
     loaded_face_texts: Vec<FaceText>,
     selected_layer: Option<usize>,
     dragged_layer: Option<usize>,
-    /// The part of a drag that hasn't added up to a whole pixel yet.
-    drag_remainder: Vec2,
+    /// Where the dragged text was when the drag began, and how far it has been dragged since,
+    /// in screen pixels, so snapping never loses track of where the pointer is.
+    drag_start: (i32, i32),
+    drag_offset: Vec2,
+    /// What the dragged text lined up with, shown until the drag ends.
+    guides: Vec<Guide>,
     device_search: String,
     /// Set when the device list opens, so it scrolls to the selected device once.
     reveal_selected_device: bool,
@@ -358,7 +367,9 @@ impl DevicePreview {
             loaded_face_texts: Vec::new(),
             selected_layer: None,
             dragged_layer: None,
-            drag_remainder: Vec2::ZERO,
+            drag_start: (0, 0),
+            drag_offset: Vec2::ZERO,
+            guides: Vec::new(),
             device_search: String::new(),
             reveal_selected_device: false,
             zoom: 1.0,
@@ -1103,6 +1114,7 @@ impl DevicePreview {
 
         self.handle_dragging(&response, &mapping, fonts);
         self.paint_selection(&painter, &mapping, fonts, theme::accent_color(ui));
+        Self::paint_guides(&painter, &mapping, &self.guides);
     }
 
     fn paint_layer(
@@ -1178,22 +1190,86 @@ impl DevicePreview {
                 .map(|position| mapping.to_screen(position));
             self.selected_layer = pointer.and_then(|pointer| self.layer_at(pointer, fonts));
             self.dragged_layer = self.selected_layer.filter(|_| response.drag_started());
-            self.drag_remainder = Vec2::ZERO;
+            self.drag_offset = Vec2::ZERO;
+
+            if let Some(layer) = self.dragged_layer.and_then(|index| self.layers.get(index)) {
+                self.drag_start = (layer.x, layer.y);
+            }
         }
 
         if let Some(index) = self.dragged_layer
             && response.dragged()
-            && let Some(layer) = self.layers.get_mut(index)
         {
-            self.drag_remainder += response.drag_delta() / mapping.zoom;
-            let whole = vec2(self.drag_remainder.x.trunc(), self.drag_remainder.y.trunc());
-            layer.x += whole.x as i32;
-            layer.y += whole.y as i32;
-            self.drag_remainder -= whole;
+            self.drag_offset += response.drag_delta() / mapping.zoom;
+            // Holding the command key places a text freely, like in design apps.
+            let snapping = !response.ctx.input(|input| input.modifiers.command);
+            self.guides = self.move_dragged(index, mapping, fonts, snapping);
         }
 
         if response.drag_stopped() {
             self.dragged_layer = None;
+            self.guides.clear();
+        }
+    }
+
+    /// Moves the dragged text to where it's been dragged, snapped to what it lines up with
+    /// unless `snapping` is off, returning the guides to show.
+    fn move_dragged(
+        &mut self,
+        index: usize,
+        mapping: &ScreenMapping,
+        fonts: &LayerFonts,
+        snapping: bool,
+    ) -> Vec<Guide> {
+        let bounds = |layer: &TextLayer| {
+            let built = fonts.of(layer)?;
+            let (left, top, width, height) = layer.bounds(&built.font);
+
+            Some(Rect::from_min_size(
+                pos2(left as f32, top as f32),
+                vec2(width as f32, height as f32),
+            ))
+        };
+        let others: Vec<Rect> = self
+            .layers
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .filter_map(|(_, layer)| bounds(layer))
+            .collect();
+        let Some(layer) = self.layers.get_mut(index) else {
+            return Vec::new();
+        };
+        layer.x = self.drag_start.0 + self.drag_offset.x.round() as i32;
+        layer.y = self.drag_start.1 + self.drag_offset.y.round() as i32;
+
+        let Some(moving) = bounds(layer).filter(|_| snapping) else {
+            return Vec::new();
+        };
+        let screen = mapping.screen_rect.size() / mapping.zoom;
+        let (shift, guides) = snap(moving, &others, screen, SNAP_DISTANCE / mapping.zoom);
+        layer.x += shift.x as i32;
+        layer.y += shift.y as i32;
+
+        guides
+    }
+
+    fn paint_guides(painter: &egui::Painter, mapping: &ScreenMapping, guides: &[Guide]) {
+        let stroke = Stroke::new(1.0, GUIDE_COLOR);
+
+        for guide in guides {
+            let (start, end) = if guide.vertical {
+                (
+                    mapping.to_canvas(guide.position, guide.from),
+                    mapping.to_canvas(guide.position, guide.to),
+                )
+            } else {
+                (
+                    mapping.to_canvas(guide.from, guide.position),
+                    mapping.to_canvas(guide.to, guide.position),
+                )
+            };
+            painter.line_segment([start, end], stroke);
         }
     }
 

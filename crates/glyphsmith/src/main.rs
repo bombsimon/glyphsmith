@@ -13,6 +13,7 @@ mod preview;
 mod project_panel;
 mod screen_menu;
 mod screenshot;
+mod snap;
 mod text_input;
 mod theme;
 

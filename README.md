@@ -198,7 +198,10 @@ glyphsmith face.toml          # open a project
 - **Sidebar** (left): where devices come from and the background, the texts
   on the face, every glyph, and the exported page.
 - **Preview** (middle): the whole face, each text drawn in the font the
-  previewed watch would load under its id. Drag texts into place. Clicking a
+  previewed watch would load under its id. Drag texts into place: they snap
+  to the screen's centre and to the edges and centres of other texts, with a
+  guide showing what they line up with. Hold ⌘ (Ctrl elsewhere) to place
+  freely. Clicking a
   text edits the font it's drawn in.
 - **Inspector** (right), about the font being edited:
   - **Font**: how it looks. A dot marks a setting the font sets itself, and
