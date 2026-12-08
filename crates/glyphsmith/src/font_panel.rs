@@ -2,9 +2,10 @@
 
 use std::fs;
 
-use eframe::egui::{self, Align, ComboBox, DragValue, Layout, Slider, Ui};
+use eframe::egui::{self, Align, ComboBox, DragValue, Layout, Ui};
 use glyphsmith_core::bmfont::{SOLID_FILL, fit_line_to_characters};
 use glyphsmith_core::font_file::extract_face;
+use glyphsmith_core::font_set::snowb::screen_name;
 use glyphsmith_core::font_set::{FontSet, Origin, SetFont, font_title};
 use glyphsmith_core::fonts_xml::resource_id;
 use glyphsmith_core::installed_fonts::{InstalledFace, InstalledFamily};
@@ -16,6 +17,7 @@ use crate::color_field;
 use crate::document::ProjectEdit;
 use crate::font_names::FontNames;
 use crate::font_picker::InstalledFontPicker;
+use crate::screen_menu::{ScreenChoice, screen_menu};
 use crate::text_input::{color_from_css, color_to_css};
 use crate::theme::{self, SettingAction, SettingState};
 
@@ -120,6 +122,8 @@ pub struct FontContext<'a> {
     pub font_names: &'a FontNames,
     /// The previewed screen, which the size is shown for.
     pub screen: Option<&'a ReferenceScreen>,
+    /// The screen sizes of the devices, which a font can be designed for.
+    pub screens: &'a [ScreenChoice],
     /// The font is `[defaults]`, whose settings every font takes.
     pub editing_defaults: bool,
 }
@@ -164,8 +168,8 @@ impl FontPanel {
         };
 
         theme::section(ui, "Fonts", |ui| {
-            let changed = self.font_files(ui, project, font_names.names());
             origins.label(ui, "Sources", "sources");
+            let changed = self.font_files(ui, project, font_names.names());
             origins.record("sources", changed);
             Self::variations(ui, project, font_names.axes(), &mut origins);
         });
@@ -203,7 +207,7 @@ impl FontPanel {
 
         theme::section(ui, "Extends", |ui| base_font(ui, set, font, file_edits));
         theme::section(ui, "Screens", |ui| {
-            screens(ui, project, set, &mut origins, file_edits);
+            screens(ui, project, context, &mut origins, file_edits);
         });
         theme::section(ui, "Files", |ui| outputs(ui, set, font, file_edits));
 
@@ -220,7 +224,8 @@ impl FontPanel {
         let font = project.font_mut();
         origins.row(ui, "Size", "size", |ui| Self::size_field(ui, font, screen));
         origins.row(ui, "Line height", "line_height", |ui| {
-            ui.add(
+            theme::number_field(
+                ui,
                 DragValue::new(&mut font.line_height)
                     .range(0.5..=4.0)
                     .speed(0.01),
@@ -236,7 +241,7 @@ impl FontPanel {
 
         let font = project.font_mut();
         origins.row(ui, "Sharpness", "sharpness", |ui| {
-            ui.add(Slider::new(&mut font.sharp, 0..=100))
+            theme::slider_field(ui, &mut font.sharp, 0..=100)
                 .on_hover_text("Snaps outline points towards whole pixels")
                 .changed()
         });
@@ -268,14 +273,14 @@ impl FontPanel {
     }
 
     fn characters(ui: &mut Ui, project: &mut Project) -> bool {
-        let changed = ui
-            .add(
-                egui::TextEdit::multiline(&mut project.text)
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Every character the font should have, like 0123456789:"),
-            )
-            .changed();
+        let changed = theme::text_field(
+            ui,
+            egui::TextEdit::multiline(&mut project.text)
+                .desired_rows(2)
+                .desired_width(f32::INFINITY)
+                .hint_text("Every character the font should have, like 0123456789:"),
+        )
+        .changed();
 
         if changed {
             project.fill_glyph_entries();
@@ -298,21 +303,23 @@ impl FontPanel {
             .map_or(0, ReferenceScreen::shorter_side);
 
         if reference == 0 {
-            return ui
-                .add(DragValue::new(&mut font.size).range(4..=400).suffix(" px"))
-                .changed();
+            return theme::number_field(
+                ui,
+                DragValue::new(&mut font.size).range(4..=400).suffix(" px"),
+            )
+            .changed();
         }
 
         let mut percent = font.size as f32 * 100.0 / reference as f32;
-        let changed = ui
-            .add(
-                DragValue::new(&mut percent)
-                    .range(1.0..=100.0)
-                    .speed(0.1)
-                    .fixed_decimals(1)
-                    .suffix(" %"),
-            )
-            .changed();
+        let changed = theme::number_field(
+            ui,
+            DragValue::new(&mut percent)
+                .range(1.0..=100.0)
+                .speed(0.1)
+                .fixed_decimals(1)
+                .suffix(" %"),
+        )
+        .changed();
 
         if changed {
             font.size = (percent * reference as f32 / 100.0).round().max(1.0) as i32;
@@ -463,9 +470,7 @@ impl FontPanel {
 
             let (_, action) =
                 theme::setting_row(ui, &axis.name, &origins.state("variations"), |ui| {
-                    let slider = Slider::new(&mut value, axis.min..=axis.max).step_by(1.0);
-
-                    if ui.add(slider).double_clicked() {
+                    if theme::slider_field(ui, &mut value, axis.min..=axis.max).double_clicked() {
                         value = axis.default;
                     }
                 });
@@ -549,6 +554,7 @@ impl FontPanel {
                         .find(|face| face.post_script_name == post_script_name);
 
                     ComboBox::from_id_salt(("font style", index))
+                        .icon(theme::popup_chevrons)
                         .selected_text(current.map_or("", |face| face.style.as_str()))
                         .width(STYLE_MENU_WIDTH)
                         .show_ui(ui, |ui| {
@@ -593,13 +599,13 @@ impl FontPanel {
         let (_, action) = theme::setting_row(ui, "Stroke", &origins.state("stroke"), |ui| {
             ui.add_enabled_ui(style.use_stroke, |ui| {
                 changed |= Self::color_button(ui, stroke);
-                changed |= ui
-                    .add(
-                        DragValue::new(&mut stroke.width)
-                            .range(0..=64)
-                            .suffix(" px"),
-                    )
-                    .changed();
+                changed |= theme::number_field(
+                    ui,
+                    DragValue::new(&mut stroke.width)
+                        .range(0..=64)
+                        .suffix(" px"),
+                )
+                .changed();
             });
 
             // The switch sits at the end so colours line up with the fill above.
@@ -704,12 +710,11 @@ impl FontPanel {
 
 /// Names a screen for people, like `fenix843mm, 416×416` or `a 454×454 screen`.
 fn describe_screen(screen: &ReferenceScreen) -> String {
-    let size = screen.size_label();
-
-    if screen.device.is_empty() {
-        format!("a {size} screen")
+    // A screen named by its size already says it.
+    if screen.device.is_empty() || ReferenceScreen::parse_qualified(&screen.device).is_some() {
+        screen_name(screen)
     } else {
-        format!("{}, {size}", screen.device)
+        format!("{}, {}", screen.device, screen.size_label())
     }
 }
 
@@ -729,6 +734,7 @@ fn base_font(ui: &mut Ui, set: &FontSet, font: &SetFont, file_edits: &mut Vec<Pr
 
     theme::property_row(ui, "Font", |ui| {
         ComboBox::from_id_salt("extends")
+            .icon(theme::popup_chevrons)
             .selected_text(chosen.as_deref().map_or("Nothing".to_owned(), font_title))
             .width(ui.available_width())
             .show_ui(ui, |ui| {
@@ -787,10 +793,11 @@ fn extends(set: &FontSet, font: &SetFont, name: &str) -> bool {
 fn screens(
     ui: &mut Ui,
     project: &Project,
-    set: &FontSet,
+    context: &FontContext,
     origins: &mut Origins,
     file_edits: &mut Vec<ProjectEdit>,
 ) {
+    let set = context.set;
     let current = origins.font.screens_preset().map(str::to_owned);
     let overrides = origins
         .font
@@ -807,6 +814,7 @@ fn screens(
 
     let (_, action) = theme::setting_row(ui, "Preset", &origins.state("screens"), |ui| {
         ComboBox::from_id_salt("screens")
+            .icon(theme::popup_chevrons)
             .selected_text(chosen.as_deref().unwrap_or("None"))
             .width(ui.available_width())
             .show_ui(ui, |ui| {
@@ -858,25 +866,28 @@ fn screens(
         );
     }
 
-    let mut typed = None;
+    let mut picked = None;
     let mut toggled = false;
     let mut fallback = fallback_override.unwrap_or(preset.fallback);
 
     egui::CollapsingHeader::new("Customize for this font")
+        .icon(theme::disclosure_chevron)
         .id_salt("customize screens")
         .default_open(design_override.is_some() || fallback_override.is_some())
         .show(ui, |ui| {
-            typed = theme::property_row(ui, "Design for", |ui| {
-                let width = ui.available_width();
-                theme::committed_text(
+            let unset = format!(
+                "As the preset, {}",
+                preset.design.as_deref().unwrap_or("none")
+            );
+            picked = theme::property_row(ui, "Design for", |ui| {
+                screen_menu(
                     ui,
                     "screens design",
-                    design_override.as_deref().unwrap_or(""),
-                    preset.design.as_deref().unwrap_or("round-454x454"),
-                    width,
+                    design_override.as_deref(),
+                    context.screens,
+                    Some(&unset),
                 )
-            })
-            .map(|typed| typed.trim().to_owned());
+            });
             toggled = theme::property_row(ui, "", |ui| {
                 ui.checkbox(&mut fallback, "Design size is the fallback")
                     .on_hover_text(
@@ -889,14 +900,12 @@ fn screens(
             theme::caption(ui, "Changes the preset for this font only.");
         });
 
-    if typed.is_none() && !toggled {
+    if picked.is_none() && !toggled {
         return;
     }
 
-    let design = match typed {
-        Some(typed) => {
-            (!typed.is_empty() && Some(&typed) != preset.design.as_ref()).then_some(typed)
-        }
+    let design = match picked {
+        Some(picked) => picked.filter(|design| Some(design) != preset.design.as_ref()),
         None => design_override,
     };
     let fallback = (fallback != preset.fallback).then_some(fallback);

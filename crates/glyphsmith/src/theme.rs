@@ -20,6 +20,10 @@ pub const LABEL_WIDTH: f32 = 96.0;
 /// Space between a sidebar's edge and its contents.
 pub const SIDEBAR_MARGIN: Margin = Margin::symmetric(14, 12);
 const CONTROL_HEIGHT: f32 = 26.0;
+/// Width of every number field, so values line up in a column like a native inspector.
+pub const NUMBER_FIELD_WIDTH: f32 = 72.0;
+const FOCUS_RING_WIDTH: f32 = 2.0;
+const SLIDER_TRACK_HEIGHT: f32 = 4.0;
 const MENU_ITEM_HEIGHT: f32 = 24.0;
 const MENU_ITEM_SPACING: f32 = 1.0;
 const SWITCH_WIDTH: f32 = 36.0;
@@ -45,6 +49,8 @@ struct Palette {
     control_pressed: Color32,
     control_border: Color32,
     field: Color32,
+    field_border: Color32,
+    field_border_hovered: Color32,
     separator: Color32,
     text: Color32,
     secondary_text: Color32,
@@ -64,6 +70,8 @@ impl Palette {
         control_pressed: Color32::from_rgb(0x52, 0x52, 0x55),
         control_border: Color32::TRANSPARENT,
         field: Color32::from_rgb(0x1E, 0x1E, 0x1F),
+        field_border: Color32::from_rgb(0x3E, 0x3E, 0x41),
+        field_border_hovered: Color32::from_rgb(0x52, 0x52, 0x56),
         separator: Color32::from_rgb(0x3A, 0x3A, 0x3C),
         text: Color32::from_rgb(0xE8, 0xE8, 0xEA),
         secondary_text: Color32::from_rgb(0x98, 0x98, 0x9D),
@@ -82,6 +90,8 @@ impl Palette {
         control_pressed: Color32::from_rgb(0xE2, 0xE2, 0xE6),
         control_border: Color32::from_rgb(0xD0, 0xD0, 0xD4),
         field: Color32::WHITE,
+        field_border: Color32::from_rgb(0xD0, 0xD0, 0xD4),
+        field_border_hovered: Color32::from_rgb(0xB4, 0xB4, 0xBA),
         separator: Color32::from_rgb(0xDA, 0xDA, 0xDE),
         text: Color32::from_rgb(0x1D, 0x1D, 0x1F),
         secondary_text: Color32::from_rgb(0x6E, 0x6E, 0x73),
@@ -404,6 +414,151 @@ pub fn section<R>(ui: &mut Ui, title: &str, add_contents: impl FnOnce(&mut Ui) -
     add_contents(ui)
 }
 
+/// Draws what `add_contents` adds as inset fields to type into, set apart from buttons.
+///
+/// Fields are darker than the window with a thin border, and an accent ring while focused.
+pub fn field<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope(|ui| {
+        let palette = palette(ui);
+        let visuals = ui.visuals_mut();
+
+        for (state, border) in [
+            (&mut visuals.widgets.inactive, palette.field_border),
+            (&mut visuals.widgets.hovered, palette.field_border_hovered),
+            (&mut visuals.widgets.active, palette.field_border_hovered),
+        ] {
+            state.bg_fill = palette.field;
+            state.weak_bg_fill = palette.field;
+            state.bg_stroke = Stroke::new(1.0, border);
+        }
+
+        visuals.selection.stroke =
+            Stroke::new(FOCUS_RING_WIDTH, palette.accent.gamma_multiply(0.8));
+
+        add_contents(ui)
+    })
+    .inner
+}
+
+/// A number to drag or type, as a field as wide as every other.
+pub fn number_field(ui: &mut Ui, value: egui::DragValue<'_>) -> egui::Response {
+    field(ui, |ui| {
+        ui.add_sized([NUMBER_FIELD_WIDTH, CONTROL_HEIGHT], value)
+    })
+}
+
+/// A text field drawn inset, like every other field.
+pub fn text_field(ui: &mut Ui, edit: egui::TextEdit<'_>) -> egui::Response {
+    field(ui, |ui| ui.add(edit))
+}
+
+/// A slider with its value typed in a field beside it, like other numbers.
+///
+/// Drawn like a macOS slider: a thin track filled up to a round light knob.
+pub fn slider_field<Num: egui::emath::Numeric>(
+    ui: &mut Ui,
+    value: &mut Num,
+    range: std::ops::RangeInclusive<Num>,
+) -> egui::Response {
+    let palette = palette(ui);
+    let slider = ui.scope(|ui| {
+        ui.spacing_mut().slider_rail_height = SLIDER_TRACK_HEIGHT;
+        let visuals = ui.visuals_mut();
+        visuals.selection.bg_fill = palette.accent;
+        visuals.widgets.inactive.bg_fill = palette.control;
+
+        // egui's own handle hides under the knob painted below.
+        for state in [
+            &mut visuals.widgets.inactive,
+            &mut visuals.widgets.hovered,
+            &mut visuals.widgets.active,
+        ] {
+            state.fg_stroke = Stroke::NONE;
+        }
+
+        ui.add(egui::Slider::new(value, range.clone()).show_value(false))
+    });
+    let slider = slider.inner;
+    let (start, end) = (range.start().to_f64(), range.end().to_f64());
+    let fraction = if end > start {
+        ((value.to_f64() - start) / (end - start)).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    // Where egui places its handle: inset by the handle's radius at both ends.
+    let radius = slider.rect.height() / 2.5;
+    let track = slider.rect.x_range().shrink(radius);
+    let center = egui::pos2(egui::lerp(track, fraction), slider.rect.center().y);
+    let knob = if slider.is_pointer_button_down_on() {
+        palette.control_pressed.lerp_to_gamma(Color32::WHITE, 0.7)
+    } else {
+        Color32::from_gray(0xF2)
+    };
+    let painter = ui.painter();
+    painter.circle_filled(
+        center + vec2(0.0, 0.5),
+        radius,
+        Color32::from_black_alpha(60),
+    );
+    painter.circle(
+        center,
+        radius - 0.5,
+        knob,
+        Stroke::new(0.5, Color32::from_black_alpha(40)),
+    );
+
+    let typed = number_field(ui, egui::DragValue::new(value).range(range));
+
+    slider | typed
+}
+
+/// The up and down chevrons of a macOS pop-up button, in place of egui's solid triangle.
+pub fn popup_chevrons(ui: &Ui, rect: egui::Rect, visuals: &WidgetVisuals, _open: bool) {
+    let center = rect.center();
+    let half_width = 3.5;
+    let height = 2.5;
+    let gap = 1.5;
+    let stroke = Stroke::new(1.4, visuals.fg_stroke.color);
+    let painter = ui.painter();
+
+    painter.line(
+        vec![
+            egui::pos2(center.x - half_width, center.y - gap),
+            egui::pos2(center.x, center.y - gap - height),
+            egui::pos2(center.x + half_width, center.y - gap),
+        ],
+        stroke,
+    );
+    painter.line(
+        vec![
+            egui::pos2(center.x - half_width, center.y + gap),
+            egui::pos2(center.x, center.y + gap + height),
+            egui::pos2(center.x + half_width, center.y + gap),
+        ],
+        stroke,
+    );
+}
+
+/// A thin chevron that turns from pointing right to down as a disclosure opens, like the
+/// disclosures of a macOS inspector.
+pub fn disclosure_chevron(ui: &mut Ui, openness: f32, response: &egui::Response) {
+    let visuals = ui.style().interact(response);
+    let center = response.rect.center();
+    let half = 3.5;
+    let angle = openness * std::f32::consts::FRAC_PI_2;
+    let rotation = egui::emath::Rot2::from_angle(angle);
+    let points = [
+        vec2(-half / 2.0, -half),
+        vec2(half / 2.0, 0.0),
+        vec2(-half / 2.0, half),
+    ]
+    .map(|offset| center + rotation * offset)
+    .to_vec();
+
+    ui.painter()
+        .line(points, Stroke::new(1.5, visuals.fg_stroke.color));
+}
+
 /// The inset box a list of rows sits in, like the fonts or texts in a sidebar.
 pub fn list_frame(ui: &Ui) -> egui::Frame {
     egui::Frame::new()
@@ -431,7 +586,7 @@ pub fn pixel_input(
     range: std::ops::RangeInclusive<i32>,
     hint: &str,
 ) -> bool {
-    ui.add(egui::DragValue::new(value).range(range).suffix(" px"))
+    number_field(ui, egui::DragValue::new(value).range(range).suffix(" px"))
         .on_hover_text(hint)
         .changed()
 }
@@ -560,12 +715,14 @@ pub fn committed_text(
     let id = ui.make_persistent_id(id_salt);
 
     committed_edit(ui, id, current, |ui, text| {
-        ui.add(
-            egui::TextEdit::singleline(text)
-                .id(id)
-                .hint_text(hint)
-                .desired_width(width),
-        )
+        field(ui, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .id(id)
+                    .hint_text(hint)
+                    .desired_width(width),
+            )
+        })
     })
 }
 

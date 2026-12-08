@@ -9,6 +9,7 @@ use glyphsmith_core::installed_fonts::{
 };
 
 use crate::text_input::SearchKey;
+use crate::theme;
 
 const ROW_HEIGHT: f32 = 22.0;
 const POPUP_WIDTH: f32 = 360.0;
@@ -170,7 +171,8 @@ impl InstalledFontPicker {
             return None;
         };
 
-        let search = ui.add(
+        let search = theme::text_field(
+            ui,
             egui::TextEdit::singleline(&mut self.search)
                 .hint_text("Search, e.g. roboto bold")
                 .desired_width(f32::INFINITY),

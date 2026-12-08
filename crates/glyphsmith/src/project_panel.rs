@@ -5,7 +5,6 @@ use std::path::Path;
 
 use eframe::egui::{self, ComboBox, Context, ScrollArea, Ui};
 use glyphsmith_core::device::DeviceCatalog;
-use glyphsmith_core::font_set::snowb::screen_name;
 use glyphsmith_core::font_set::{FontSet, ScreenPreset, SetFont, font_key};
 use glyphsmith_core::paths::relative_path;
 use glyphsmith_core::sbf::Project;
@@ -14,11 +13,11 @@ use glyphsmith_core::target::ExportTarget;
 use crate::document::{Document, ProjectEdit};
 use crate::font_names::FontNames;
 use crate::font_panel::{FontContext, FontEdit, FontPanel};
+use crate::screen_menu::{ScreenChoice, screen_menu};
 use crate::theme;
 
 const WINDOW_WIDTH: f32 = 560.0;
 const TABLE_ROW_HEIGHT: f32 = 28.0;
-const SCREEN_MENU_HEIGHT: f32 = 320.0;
 const SIZES_LIST_HEIGHT: f32 = 220.0;
 const SIZES_COLUMN_GAP: f32 = 16.0;
 const TABLE_HEADING_HEIGHT: f32 = 20.0;
@@ -63,30 +62,6 @@ impl SettingsPane {
     }
 }
 
-/// A screen size presets can pick, named as the file writes it.
-struct ScreenChoice {
-    name: String,
-    devices: Vec<String>,
-}
-
-impl ScreenChoice {
-    fn label(&self) -> String {
-        match self.devices.len() {
-            0 => self.name.clone(),
-            1 => format!("{}  ·  1 device", self.name),
-            count => format!("{}  ·  {count} devices", self.name),
-        }
-    }
-
-    fn devices_hint(&self) -> String {
-        if self.devices.is_empty() {
-            "A plain screen of this size".to_owned()
-        } else {
-            self.devices.join(", ")
-        }
-    }
-}
-
 #[derive(Default)]
 pub struct ProjectSettings {
     pub open: bool,
@@ -117,14 +92,7 @@ impl ProjectSettings {
             return None;
         }
 
-        self.screens = catalog
-            .screen_sizes()
-            .into_iter()
-            .map(|size| ScreenChoice {
-                name: screen_name(&size.screen),
-                devices: size.devices,
-            })
-            .collect();
+        self.screens = ScreenChoice::all(catalog);
 
         if self.defaults.as_ref().map(|(made_at, _)| *made_at) != Some(edits) {
             let defaults = document
@@ -337,34 +305,22 @@ impl ProjectSettings {
             edits.push(ProjectEdit::RenamePreset(name.to_owned(), new_name));
         }
 
-        let design = preset.design.clone().unwrap_or_default();
-        let mut chosen = design.clone();
+        let mut chosen = preset.design.clone().unwrap_or_default();
 
-        theme::property_row(ui, "Designed for", |ui| {
-            ComboBox::from_id_salt(("preset design", name))
-                .selected_text(&chosen)
-                .width(ui.available_width())
-                .height(SCREEN_MENU_HEIGHT)
-                .show_ui(ui, |ui| {
-                    // A device id, or a screen this SDK doesn't have, stays pickable.
-                    if !chosen.is_empty()
-                        && !self.screens.iter().any(|screen| screen.name == chosen)
-                    {
-                        ui.selectable_value(&mut chosen, design.clone(), &design);
-                    }
-
-                    for screen in &self.screens {
-                        ui.selectable_value(&mut chosen, screen.name.clone(), screen.label())
-                            .on_hover_text(screen.devices_hint());
-                    }
-                });
-        });
-
-        if chosen != design {
+        if let Some(Some(picked)) = theme::property_row(ui, "Designed for", |ui| {
+            screen_menu(
+                ui,
+                ("preset design", name),
+                preset.design.as_deref(),
+                &self.screens,
+                None,
+            )
+        }) {
             edits.push(value(
                 &["screens", name, "design"],
-                Some(toml::Value::String(chosen.clone())),
+                Some(toml::Value::String(picked.clone())),
             ));
+            chosen = picked;
         }
 
         theme::caption(ui, "Pixel sizes in fonts using it are for this screen.");
@@ -553,6 +509,7 @@ impl ProjectSettings {
 
         theme::property_row(ui, "Screens", |ui| {
             ComboBox::from_id_salt("default screens")
+                .icon(theme::popup_chevrons)
                 .selected_text(chosen.as_deref().unwrap_or("None"))
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
@@ -587,6 +544,7 @@ impl ProjectSettings {
             font: defaults,
             font_names: &self.defaults_names,
             screen: None,
+            screens: &self.screens,
             editing_defaults: true,
         };
         let changed = self.defaults_panel.ui(ui, &mut edited, &context);
@@ -606,6 +564,7 @@ fn general(
 
     theme::property_row(ui, "Format", |ui| {
         ComboBox::from_id_salt("project target")
+            .icon(theme::popup_chevrons)
             .selected_text(chosen.label())
             .width(ui.available_width())
             .show_ui(ui, |ui| {

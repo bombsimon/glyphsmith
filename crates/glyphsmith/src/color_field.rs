@@ -8,6 +8,8 @@ use eframe::egui::{
     PopupCloseBehavior, Pos2, Rect, Response, Sense, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
+use crate::theme;
+
 /// As wide as egui's own colour picker.
 const PICKER_WIDTH: f32 = 275.0;
 /// Screen pixels across the magnifier, odd so one sits in the middle.
@@ -135,7 +137,8 @@ fn hex_field(ui: &mut Ui, id: Id, color: &mut Color32) -> bool {
         .unwrap_or_else(|| color_to_hex(*color));
     // The row is as wide as the colour area below it, with the eyedropper at the end.
     let width = PICKER_WIDTH - ui.spacing().interact_size.y - ui.spacing().item_spacing.x;
-    let field = ui.add(
+    let field = theme::text_field(
+        ui,
         egui::TextEdit::singleline(&mut text)
             .id(id)
             .font(egui::TextStyle::Monospace)

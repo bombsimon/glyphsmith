@@ -29,6 +29,7 @@ use crate::glyph_panel::GlyphPanel;
 use crate::menu::{Command, Menu};
 use crate::preview::{CanvasSettings, DevicePreview, LayerFonts};
 use crate::project_panel::{ProjectSettings, SettingsChange, SettingsPane};
+use crate::screen_menu::ScreenChoice;
 use crate::screenshot::Screenshot;
 use crate::theme;
 
@@ -784,7 +785,8 @@ impl StudioApp {
                 if index == active
                     && let Some(new_name) = &mut self.renaming
                 {
-                    let response = ui.add(
+                    let response = theme::text_field(
+                        ui,
                         TextEdit::singleline(new_name)
                             .desired_width(120.0)
                             .hint_text(font_title(name)),
@@ -900,6 +902,7 @@ impl StudioApp {
         self.font_names.refresh(&self.document.project);
         let font_names = &self.font_names;
         let edited_id = self.edited_font_id();
+        let screens = ScreenChoice::all(self.preview.catalog());
 
         // Panels edit a copy, so what changed can be written to the file first.
         let mut edited = self.document.project.clone();
@@ -914,6 +917,7 @@ impl StudioApp {
                         font: self.document.font(),
                         font_names,
                         screen: screen.as_ref(),
+                        screens: &screens,
                         editing_defaults: false,
                     };
                     let edits = self.font_panel.ui(ui, &mut edited, &context);
@@ -927,6 +931,7 @@ impl StudioApp {
                         font: self.document.font(),
                         font_names,
                         screen: None,
+                        screens: &screens,
                         editing_defaults: false,
                     };
                     let edits = FontPanel::export_ui(ui, &edited, &context, &mut file_edits);

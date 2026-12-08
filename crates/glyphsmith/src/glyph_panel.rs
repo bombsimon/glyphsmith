@@ -171,7 +171,8 @@ impl GlyphPanel {
         let mut changed = false;
 
         ui.horizontal(|ui| {
-            let field = ui.add(
+            let field = theme::text_field(
+                ui,
                 egui::TextEdit::singleline(&mut self.apply_letters)
                     .hint_text("Characters, e.g. !@#$%")
                     .desired_width(ui.available_width() - 64.0),
@@ -316,6 +317,7 @@ impl GlyphPanel {
                 .and_then(|index| font_names.get(index))
                 .map_or("Missing font", String::as_str);
             ComboBox::from_id_salt("source-font")
+                .icon(theme::popup_chevrons)
                 .selected_text(selected_name)
                 .width(ui.available_width())
                 .truncate()
@@ -329,9 +331,11 @@ impl GlyphPanel {
         });
 
         theme::property_row(ui, "Character", |ui| {
-            let response = ui
-                .add(egui::TextEdit::singleline(&mut self.source_text).desired_width(96.0))
-                .on_hover_text("A character, or a code point like U+F004 for icon fonts");
+            let response = theme::text_field(
+                ui,
+                egui::TextEdit::singleline(&mut self.source_text).desired_width(96.0),
+            )
+            .on_hover_text("A character, or a code point like U+F004 for icon fonts");
 
             if response.changed()
                 && let Some(letter) = character::parse(&self.source_text)
@@ -348,8 +352,7 @@ impl GlyphPanel {
                 source.scale
             };
 
-            if ui
-                .add(DragValue::new(&mut scale).range(0.05..=4.0).speed(0.01))
+            if theme::number_field(ui, DragValue::new(&mut scale).range(0.05..=4.0).speed(0.01))
                 .on_hover_text("Relative to the font size")
                 .changed()
             {

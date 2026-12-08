@@ -638,6 +638,7 @@ impl DevicePreview {
             .map(Self::device_label)
             .unwrap_or_else(|| "No devices".to_owned());
         let picker = ComboBox::from_id_salt("device")
+            .icon(theme::popup_chevrons)
             .selected_text(selected_name)
             .width(DEVICE_PICKER_WIDTH)
             // The list scrolls on its own below the search field, which stays in view.
@@ -817,7 +818,8 @@ impl DevicePreview {
     /// A search field and the devices matching it. Enter picks the first match.
     fn device_list(&mut self, ui: &mut Ui) {
         ui.set_width(DEVICE_LIST_WIDTH);
-        let search = ui.add(
+        let search = theme::text_field(
+            ui,
             egui::TextEdit::singleline(&mut self.device_search)
                 .hint_text("Search, e.g. fenix 8")
                 .desired_width(f32::INFINITY),
@@ -929,6 +931,7 @@ impl DevicePreview {
         let mut chosen = None;
 
         ComboBox::from_id_salt("device-source")
+            .icon(theme::popup_chevrons)
             .selected_text(selected)
             .width(ui.available_width())
             .show_ui(ui, |ui| {
@@ -994,9 +997,15 @@ impl DevicePreview {
         let screen = &mut self.custom_screen;
 
         theme::property_row(ui, "Size", |ui| {
-            ui.add(egui::DragValue::new(&mut screen.width).range(16..=MAX_CUSTOM_SIDE));
+            theme::number_field(
+                ui,
+                egui::DragValue::new(&mut screen.width).range(16..=MAX_CUSTOM_SIDE),
+            );
             ui.label("×");
-            ui.add(egui::DragValue::new(&mut screen.height).range(16..=MAX_CUSTOM_SIDE));
+            theme::number_field(
+                ui,
+                egui::DragValue::new(&mut screen.height).range(16..=MAX_CUSTOM_SIDE),
+            );
         });
         theme::property_row(ui, "Shape", |ui| {
             theme::segmented(
@@ -1329,11 +1338,15 @@ impl DevicePreview {
         let mut center = false;
 
         theme::section(ui, "Text", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut layer.text).desired_width(f32::INFINITY));
+            theme::text_field(
+                ui,
+                egui::TextEdit::singleline(&mut layer.text).desired_width(f32::INFINITY),
+            );
 
             if !fonts.ids.is_empty() {
                 theme::property_row(ui, "Font", |ui| {
                     ComboBox::from_id_salt("text font")
+                        .icon(theme::popup_chevrons)
                         .selected_text(layer.font.as_deref().unwrap_or("Edited font"))
                         .width(ui.available_width())
                         .show_ui(ui, |ui| {
@@ -1351,8 +1364,8 @@ impl DevicePreview {
 
         theme::section(ui, "Position", |ui| {
             theme::property_row(ui, "Point", |ui| {
-                ui.add(egui::DragValue::new(&mut layer.x).prefix("x "));
-                ui.add(egui::DragValue::new(&mut layer.y).prefix("y "));
+                theme::number_field(ui, egui::DragValue::new(&mut layer.x).prefix("x "));
+                theme::number_field(ui, egui::DragValue::new(&mut layer.y).prefix("y "));
             });
             theme::property_row(ui, "Alignment", |ui| {
                 let options = Justify::ALL.map(|justify| (justify, justify.label()));

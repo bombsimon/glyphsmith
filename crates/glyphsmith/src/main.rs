@@ -11,6 +11,7 @@ mod glyph_panel;
 mod menu;
 mod preview;
 mod project_panel;
+mod screen_menu;
 mod screenshot;
 mod text_input;
 mod theme;
