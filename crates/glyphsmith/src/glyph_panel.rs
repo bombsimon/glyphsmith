@@ -7,6 +7,7 @@ use glyphsmith_core::glyph_settings::GlyphSettings;
 use glyphsmith_core::sbf::{GlyphSource, Metric, Project};
 
 use crate::atlas::{BuiltFont, GLYPH_TILE_SIZE};
+use crate::document::ProjectEdit;
 use crate::theme;
 
 const DEFAULT_SOURCE_SCALE: f32 = 1.0;
@@ -41,6 +42,8 @@ impl GlyphPanel {
     /// The selected glyph's position and source, returning whether the project changed.
     ///
     /// `font` tells which glyph group of the project file an edit goes into.
+    ///
+    /// Renaming the glyph group, or changing which characters it sets, goes to `file_edits`.
     pub fn inspector(
         &mut self,
         ui: &mut Ui,
@@ -48,6 +51,7 @@ impl GlyphPanel {
         font: &SetFont,
         font_names: &[String],
         built: Option<&BuiltFont>,
+        file_edits: &mut Vec<ProjectEdit>,
     ) -> bool {
         let Some(letter) = self
             .selected
@@ -60,6 +64,13 @@ impl GlyphPanel {
 
         let mut changed = self.copy_and_paste(ui, project, letter, built);
         theme::caption(ui, group_caption(font, letter));
+
+        if let Some((group, _, _)) = font.glyph_group_of(letter) {
+            theme::section(ui, "Glyph Group", |ui| {
+                group_settings(ui, font, &group, file_edits);
+            });
+        }
+
         let glyph = project.glyph_mut(letter);
 
         theme::section(ui, "Adjust", |ui| {
@@ -367,6 +378,42 @@ impl GlyphPanel {
 }
 
 /// Which glyph group of the project file an edit to `letter` changes.
+/// The name of the group a glyph is in, and the characters it sets.
+fn group_settings(ui: &mut Ui, font: &SetFont, group: &str, file_edits: &mut Vec<ProjectEdit>) {
+    if let Some(new_name) = theme::property_row(ui, "Name", |ui| {
+        let width = ui.available_width();
+        theme::committed_text(ui, ("glyph group", group), group, "icons", width)
+    }) {
+        file_edits.push(ProjectEdit::RenameGroup(group.to_owned(), new_name));
+    }
+
+    let characters = font
+        .value(&["glyphs", group, "characters"])
+        .and_then(toml::Value::as_str)
+        .map_or_else(|| group.to_owned(), str::to_owned);
+
+    if let Some(typed) = theme::property_row(ui, "Characters", |ui| {
+        let width = ui.available_width();
+        theme::committed_text(
+            ui,
+            ("glyph group characters", group),
+            &characters,
+            "#!@",
+            width,
+        )
+    }) && !typed.is_empty()
+    {
+        file_edits.push(ProjectEdit::FontValue(
+            vec![
+                "glyphs".to_owned(),
+                group.to_owned(),
+                "characters".to_owned(),
+            ],
+            Some(toml::Value::String(typed)),
+        ));
+    }
+}
+
 fn group_caption(font: &SetFont, letter: char) -> String {
     let Some((group, count, origin)) = font.glyph_group_of(letter) else {
         return "Changes give this character a glyph group of its own.".to_owned();

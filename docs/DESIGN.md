@@ -122,8 +122,20 @@ comes from. The studio edits those settings directly:
 - Every setting shows whether it's the font's own and where an inherited one
   comes from.
 - A glyph in a group edits that group. Editing a glyph that isn't in one
-  makes a group named after the character.
+  makes a group named after the character. Renaming a group keeps its
+  characters, and fonts extending this one follow.
+- What a font's project can't show, like the font it extends, its screens and
+  outputs, and the project's own keys, is written as the value itself.
+- An edit that leaves a font unreadable, like `extends` looping, is refused
+  and the file stays as it was.
 - A font is turned into an `sbf::Project` only to render, build and export.
+
+The inspector is about the font being edited: how it looks in its Font tab,
+and where it's built for and written to in its Export tab. What every font
+shares, the format, output folder, screen presets and `[defaults]`, is in a
+Project Settings window. `[defaults]` is read as a font of its own there, so
+it's edited with the same controls. Clicking a text on the face edits the
+font that text is drawn in.
 
 So a setting the file can't hold has no control in the studio, and an edit
 can't be lost on the way back to the file.

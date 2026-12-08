@@ -27,6 +27,7 @@ use crate::screen_scale::scale_for_screen;
 use crate::target::ExportTarget;
 
 /// Keys a font keeps to itself: extending a font takes its look, not where it goes.
+mod presets;
 pub mod snowb;
 
 /// What a font never takes from the one it extends: `outputs`, or the two would write the same
@@ -76,22 +77,33 @@ struct SetFile {
     preview_device: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ScreenPreset {
+pub struct ScreenPreset {
     /// The screen sizes are chosen for: an SDK device id, or a size like `round-454x454`.
     #[serde(default)]
-    design: Option<String>,
+    pub design: Option<String>,
     /// The other screens the font is scaled to.
     #[serde(default)]
-    sizes: Vec<String>,
+    pub sizes: Vec<String>,
     /// Other presets whose design and sizes are scaled to as well.
     #[serde(default)]
-    include: Vec<String>,
+    pub include: Vec<String>,
     /// Whether the design size goes in `output`, the fallback for every watch without a folder
     /// of its own, rather than in its screen's own folder.
     #[serde(default = "is_fallback")]
-    fallback: bool,
+    pub fallback: bool,
+}
+
+impl Default for ScreenPreset {
+    fn default() -> Self {
+        Self {
+            design: None,
+            sizes: Vec::new(),
+            include: Vec::new(),
+            fallback: true,
+        }
+    }
 }
 
 fn is_fallback() -> bool {
@@ -234,6 +246,12 @@ pub struct PreviewText {
 /// Every font of a Glyphsmith project, each ready to build and export.
 #[derive(Debug, Clone)]
 pub struct FontSet {
+    /// Where each font's design size goes, relative to the file, as the file writes it.
+    pub output: String,
+    /// The screen presets fonts pick by name.
+    pub screen_presets: BTreeMap<String, ScreenPreset>,
+    /// Settings under every font, as the file writes them.
+    pub defaults: toml::Table,
     /// In the order the file lists them.
     pub fonts: Vec<SetFont>,
     pub preview: Vec<PreviewText>,
@@ -289,6 +307,28 @@ impl SetFont {
             .iter()
             .find(|(_, table)| value_at(table, path).is_some())
             .map_or(Origin::Unlisted, |(origin, _)| origin.clone())
+    }
+
+    /// The value the font has at `path`, with what it inherits filled in.
+    pub fn value(&self, path: &[&str]) -> Option<&toml::Value> {
+        value_at(&self.settings, path)
+    }
+
+    /// The value at `path` in the font's own table, like the font it `extends`.
+    pub fn own_value(&self, path: &[&str]) -> Option<&toml::Value> {
+        self.layers
+            .first()
+            .filter(|(origin, _)| *origin == Origin::Own)
+            .and_then(|(_, table)| value_at(table, path))
+    }
+
+    /// The names of the font's glyph groups, in the order they apply.
+    pub fn glyph_groups(&self) -> Vec<String> {
+        self.settings
+            .get("glyphs")
+            .and_then(toml::Value::as_table)
+            .map(|glyphs| glyphs.keys().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// The glyph group an edit to `character` goes into, with how many characters it sets and
@@ -370,7 +410,6 @@ fn layers(file: &SetFile, name: &str) -> Vec<(Origin, toml::Table)> {
     // Loops were refused when the font's settings were resolved.
     while let Some(own) = file.fonts.get(&current).and_then(toml::Value::as_table) {
         let mut table = own.clone();
-        table.remove("extends");
 
         if origin != Origin::Own {
             table.retain(|key, _| !NOT_INHERITED.contains(&key));
@@ -432,6 +471,12 @@ impl FontSet {
             presets: &file.screens,
             catalog,
         };
+
+        // A preset no font uses yet is still checked, so a typo shows when it's made.
+        for name in file.screens.keys() {
+            screens.covered(name, &mut Vec::new())?;
+        }
+
         let fonts = file
             .fonts
             .keys()
@@ -473,6 +518,9 @@ impl FontSet {
         };
 
         Ok(Self {
+            output: file.output,
+            screen_presets: file.screens,
+            defaults: file.defaults,
             fonts,
             preview: file.preview,
             background,
@@ -1227,12 +1275,12 @@ impl FontSetDocument {
         key: &str,
         value: toml::Value,
     ) -> Result<(), FontSetError> {
-        self.set_value(index, &[key], Some(value))
+        self.set_font_value(index, &[key], Some(value))
     }
 
     /// Takes a setting out of a font's own table, so it has the value it inherits again.
     pub fn reset_setting(&mut self, index: usize, key: &str) -> Result<(), FontSetError> {
-        self.set_value(index, &[key], None)
+        self.set_font_value(index, &[key], None)
     }
 
     /// Gives a character of a font the settings it has in `project`, writing them into the
@@ -1242,6 +1290,15 @@ impl FontSetDocument {
     /// sense for one, like the letter it's drawn as. That, or a character in no group, gets a
     /// group of its own named after it.
     pub fn set_glyph(
+        &mut self,
+        index: usize,
+        character: char,
+        project: &Project,
+    ) -> Result<(), FontSetError> {
+        self.transact(|document| document.write_glyph(index, character, project))
+    }
+
+    fn write_glyph(
         &mut self,
         index: usize,
         character: char,
@@ -1310,19 +1367,18 @@ impl FontSetDocument {
             self.set_value_unchecked(index, &["glyphs", &name, &key], value)?;
         }
 
-        self.parse_again()
+        Ok(())
     }
 
-    /// Writes `value` at `path` in a font's own table, or removes it there when it's `None`
-    /// or what the font inherits.
-    fn set_value(
+    /// Writes `value` at `path` in a font's own table, like `["glyphs", "colon", "characters"]`,
+    /// or removes it there when it's `None` or what the font inherits.
+    pub fn set_font_value(
         &mut self,
         index: usize,
         path: &[&str],
         value: Option<toml::Value>,
     ) -> Result<(), FontSetError> {
-        self.set_value_unchecked(index, path, value)?;
-        self.parse_again()
+        self.transact(|document| document.set_value_unchecked(index, path, value))
     }
 
     /// Like `set_value`, but leaves reading the file again to the caller.
@@ -1605,11 +1661,13 @@ impl FontSetDocument {
             .cloned()
             .collect();
 
-        for key in keys {
-            self.set_value_unchecked(to, &[&key], wanted.get(&key).cloned())?;
-        }
+        self.transact(|document| {
+            for key in keys {
+                document.set_value_unchecked(to, &[&key], wanted.get(&key).cloned())?;
+            }
 
-        self.parse_again()
+            Ok(())
+        })
     }
 
     /// Writes the file to `path`, with the paths in it changed to start from there.
@@ -1633,7 +1691,8 @@ impl FontSetDocument {
                 Ok(())
             })?;
             self.folder = folder;
-            self.parse_again()?;
+            // Reading again finds the font files from the new folder.
+            self.transact(|_| Ok(()))?;
         }
 
         Ok(fs::write(path, self.text())?)
@@ -1723,11 +1782,25 @@ fn remove_at(table: &mut dyn toml_edit::TableLike, path: &[&str]) {
 }
 
 impl FontSetDocument {
-    fn parse_again(&mut self) -> Result<(), FontSetError> {
-        let text = self.text();
-        self.set = FontSet::parse_with(&text, &self.folder, &self.catalog, &mut self.loader)?;
+    /// Makes edits through the document's own methods, keeping them only when every font
+    /// still reads afterwards.
+    fn transact(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<(), FontSetError>,
+    ) -> Result<(), FontSetError> {
+        let before = self.document.clone();
+        let result = edit(self).and_then(|()| {
+            let text = self.text();
+            self.set = FontSet::parse_with(&text, &self.folder, &self.catalog, &mut self.loader)?;
 
-        Ok(())
+            Ok(())
+        });
+
+        if result.is_err() {
+            self.document = before;
+        }
+
+        result
     }
 }
 
@@ -2127,7 +2200,7 @@ fn glyph_state(glyph: &crate::sbf::GlyphFont, source_names: &[String]) -> toml::
 mod tests {
     use super::*;
 
-    const SET: &str = r#"
+    pub(super) const SET: &str = r#"
 output = "resources/fonts"
 
 [defaults]
@@ -2182,7 +2255,7 @@ outputs = ["date", { file = "date_large", id = "Big" }]
         }
     }
 
-    fn examples() -> PathBuf {
+    pub(super) fn examples() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples")
     }
 

@@ -13,6 +13,7 @@ use eframe::egui::{
 };
 use glyphsmith_core::bmfont::{BitmapFont, BitmapFontBuilder};
 use glyphsmith_core::device::DeviceSource;
+use glyphsmith_core::font_set::snowb::screen_name;
 use glyphsmith_core::font_set::{SetFontExport, font_title, output_id};
 use glyphsmith_core::sbf::{Project, ReferenceScreen};
 use glyphsmith_core::screen_scale::{reference_screen, scale_for_screen};
@@ -21,12 +22,14 @@ use glyphsmith_core::target::ExportTarget;
 use crate::atlas::BuiltFont;
 use crate::color_field;
 use crate::command_line_tool;
-use crate::document::{Document, FontChange, project_path};
+use crate::document::{Document, FontChange, ProjectEdit, project_path};
 use crate::font_names::FontNames;
-use crate::font_panel::{FontEdit, FontPanel};
+use crate::font_panel::{FontContext, FontEdit, FontPanel};
 use crate::glyph_panel::GlyphPanel;
 use crate::menu::{Command, Menu};
 use crate::preview::{CanvasSettings, DevicePreview, LayerFonts};
+use crate::project_panel::{ProjectSettings, SettingsChange, SettingsPane};
+use crate::screenshot::Screenshot;
 use crate::theme;
 
 /// The height of the macOS title bar, which the toolbar sits under in the same colour.
@@ -45,16 +48,25 @@ enum Status {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InspectorTab {
     Font,
+    Export,
     Glyph,
     Text,
 }
 
 impl InspectorTab {
-    const ALL: [Self; 3] = [Self::Font, Self::Glyph, Self::Text];
+    const ALL: [Self; 4] = [Self::Font, Self::Export, Self::Glyph, Self::Text];
+
+    /// Picks a tab by name, for showing one in a screenshot.
+    fn named(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|tab| tab.label().eq_ignore_ascii_case(name))
+    }
 
     fn label(self) -> &'static str {
         match self {
             Self::Font => "Font",
+            Self::Export => "Export",
             Self::Glyph => "Glyph",
             Self::Text => "Text",
         }
@@ -65,6 +77,10 @@ impl InspectorTab {
 enum InspectorChange {
     Settings(Vec<FontEdit>, Project),
     Glyphs(Project),
+    /// Changes to the file the font's project can't show, like the screen presets.
+    File(Vec<ProjectEdit>),
+    /// Settings of `[defaults]`, as the edited defaults have them.
+    Defaults(Vec<FontEdit>, Project),
 }
 
 /// What the font tabs were asked to do.
@@ -173,6 +189,9 @@ pub struct StudioApp {
     shown_title: String,
     menu: Menu,
     inspector_tab: InspectorTab,
+    project_settings: ProjectSettings,
+    /// A picture of the studio to save before quitting, asked for in the environment.
+    screenshot: Option<Screenshot>,
     appearance: ThemePreference,
 }
 
@@ -211,6 +230,8 @@ impl StudioApp {
             shown_title: String::new(),
             menu: Menu::install(context),
             inspector_tab: InspectorTab::Font,
+            project_settings: ProjectSettings::default(),
+            screenshot: None,
             appearance,
         };
         app.menu.show_appearance(appearance);
@@ -220,7 +241,50 @@ impl StudioApp {
             None => app.show_project_preview(),
         }
 
+        if let Some((screenshot, view)) = Screenshot::from_environment() {
+            app.screenshot = Some(screenshot);
+            if let Some(pane) = view.strip_prefix("settings") {
+                app.project_settings.open = true;
+                app.project_settings.pane =
+                    SettingsPane::named(pane.trim_start_matches('-')).unwrap_or_default();
+            }
+
+            if let Some(tab) = InspectorTab::named(&view) {
+                app.inspector_tab = tab;
+            }
+        }
+
         app
+    }
+
+    /// Edits the font the selected text is drawn in, the one the previewed watch loads under
+    /// its id, so the inspector shows the font that was clicked.
+    fn edit_font_of_selected_text(&mut self) {
+        let Some(id) = self
+            .preview
+            .selected_layer()
+            .and_then(|index| self.preview.layers.get(index))
+            .and_then(|layer| layer.font.clone())
+        else {
+            return;
+        };
+        let set = self.document.file.set();
+        let font = match self.preview.reference_screen() {
+            Some(screen) => set.font_for_screen(&id, &screen).map(|(index, _)| index),
+            None => set.fonts.iter().position(|font| {
+                font.project
+                    .export_outputs
+                    .iter()
+                    .any(|output| output_id(output) == id)
+            }),
+        };
+
+        if let Some(font) = font
+            && font != self.document.active
+        {
+            self.document.select_font(font);
+            self.needs_rebuild = true;
+        }
     }
 
     /// Shows the face's texts and background as the project saves them.
@@ -605,6 +669,7 @@ impl StudioApp {
             Command::ImportSnowb => self.import_snowb(),
             Command::Export => self.export(),
             Command::ExportSnowb => self.export_snowb(),
+            Command::ProjectSettings => self.project_settings.open = true,
             Command::ZoomIn => self.preview.zoom_in(),
             Command::ZoomOut => self.preview.zoom_out(),
             Command::ActualSize => self.preview.actual_size(),
@@ -679,18 +744,24 @@ impl StudioApp {
                 command
             },
             |ui| {
-                let clicked = ui
+                let export = ui
                     .add(theme::primary_button(ui, export_label))
                     .on_hover_text(export_hint)
-                    .clicked();
+                    .clicked()
+                    .then_some(Command::Export);
+                let settings = ui
+                    .button("Project Settings")
+                    .on_hover_text("The format, output folder, screen presets and defaults")
+                    .clicked()
+                    .then_some(Command::ProjectSettings);
                 ui.add_space(16.0);
                 preview.borrow_mut().zoom_controls(ui);
 
-                clicked
+                export.or(settings)
             },
         );
 
-        menu_command.or(export_clicked.then_some(Command::Export))
+        menu_command.or(export_clicked)
     }
 
     /// A tab for each font of a project holding several, to pick the one to edit.
@@ -786,40 +857,6 @@ impl StudioApp {
         self.document.project.export_outputs.first().map(output_id)
     }
 
-    /// What every font of the project is built for.
-    fn target_picker(&mut self, ui: &mut Ui) {
-        let current = ExportTarget::of(&self.document.project);
-        let mut chosen = current;
-
-        theme::property_row(ui, "Format", |ui| {
-            egui::ComboBox::from_id_salt("project target")
-                .selected_text(chosen.label())
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    for target in ExportTarget::ALL {
-                        ui.selectable_value(&mut chosen, target, target.label());
-                    }
-                });
-        });
-        theme::caption(ui, "Every font of the project is built for it.");
-
-        if chosen == current {
-            return;
-        }
-
-        match self.document.file.set_target(chosen) {
-            Ok(()) => {
-                self.document.select_font(self.document.active);
-                self.document.has_unsaved_changes = true;
-                self.needs_rebuild = true;
-                self.edits += 1;
-            }
-            Err(error) => {
-                self.status = Some(Status::Error(format!("Could not set the format: {error}")));
-            }
-        }
-    }
-
     fn change_font(&mut self, change: FontChange) {
         match self.document.change_font(change) {
             Ok(()) => {
@@ -831,7 +868,6 @@ impl StudioApp {
     }
 
     fn navigator(&mut self, ui: &mut Ui) {
-        theme::section(ui, "Project", |ui| self.target_picker(ui));
         theme::section(ui, "Screen", |ui| self.preview.screen_settings(ui));
         theme::section(ui, "Texts", |ui| {
             let edited_id = self.edited_font_id();
@@ -872,26 +908,52 @@ impl StudioApp {
             .auto_shrink([false, false])
             .show(ui, |ui| match self.inspector_tab {
                 InspectorTab::Font => {
-                    let edits = self.font_panel.ui(
-                        ui,
-                        &mut edited,
-                        self.document.font(),
+                    let screen = self.preview.reference_screen();
+                    let context = FontContext {
+                        set: self.document.file.set(),
+                        font: self.document.font(),
                         font_names,
-                        self.preview.reference_screen().as_ref(),
-                    );
+                        screen: screen.as_ref(),
+                        editing_defaults: false,
+                    };
+                    let edits = self.font_panel.ui(ui, &mut edited, &context);
 
                     (!edits.is_empty()).then(|| InspectorChange::Settings(edits, edited))
                 }
-                InspectorTab::Glyph => self
-                    .glyph_panel
-                    .inspector(
+                InspectorTab::Export => {
+                    let mut file_edits = Vec::new();
+                    let context = FontContext {
+                        set: self.document.file.set(),
+                        font: self.document.font(),
+                        font_names,
+                        screen: None,
+                        editing_defaults: false,
+                    };
+                    let edits = FontPanel::export_ui(ui, &edited, &context, &mut file_edits);
+
+                    if !file_edits.is_empty() {
+                        Some(InspectorChange::File(file_edits))
+                    } else {
+                        (!edits.is_empty()).then(|| InspectorChange::Settings(edits, edited))
+                    }
+                }
+                InspectorTab::Glyph => {
+                    let mut file_edits = Vec::new();
+                    let changed = self.glyph_panel.inspector(
                         ui,
                         &mut edited,
                         self.document.font(),
                         font_names.names(),
                         self.built.as_ref(),
-                    )
-                    .then(|| InspectorChange::Glyphs(edited)),
+                        &mut file_edits,
+                    );
+
+                    if !file_edits.is_empty() {
+                        Some(InspectorChange::File(file_edits))
+                    } else {
+                        changed.then(|| InspectorChange::Glyphs(edited))
+                    }
+                }
                 InspectorTab::Text => {
                     let fonts = LayerFonts {
                         edited: self.built.as_ref(),
@@ -987,6 +1049,11 @@ pub const APPEARANCE_KEY: &str = "appearance";
 
 impl eframe::App for StudioApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        // A screenshot shows a chosen view, which isn't one to come back to.
+        if self.screenshot.is_some() {
+            return;
+        }
+
         eframe::set_value(storage, DEVICE_SOURCE_KEY, self.preview.source());
         eframe::set_value(storage, CANVAS_KEY, self.preview.canvas_settings());
         eframe::set_value(storage, APPEARANCE_KEY, &self.appearance);
@@ -1082,16 +1149,44 @@ impl eframe::App for StudioApp {
             ui.ctx().request_repaint();
         }
 
+        // A text picks the font it's drawn in, and the tab stays, so clicking through the
+        // face's texts compares their fonts side by side.
         if self.preview.selected_layer() != layer_before && self.preview.selected_layer().is_some()
         {
-            self.inspector_tab = InspectorTab::Text;
+            self.edit_font_of_selected_text();
             ui.ctx().request_repaint();
         }
 
-        if let Some(change) = change {
+        let screen = self
+            .preview
+            .reference_screen()
+            .map_or_else(|| "round-454x454".to_owned(), |screen| screen_name(&screen));
+        let settings_change = self
+            .project_settings
+            .show(
+                ui.ctx(),
+                &mut self.document,
+                self.edits,
+                &screen,
+                self.preview.catalog(),
+            )
+            .map(|change| match change {
+                SettingsChange::File(edits) => InspectorChange::File(edits),
+                SettingsChange::Defaults(edits, edited) => {
+                    InspectorChange::Defaults(edits, *edited)
+                }
+            });
+
+        if let Some(change) = change.or(settings_change) {
             let stored = match change {
                 InspectorChange::Settings(edits, edited) => self.document.apply(&edits, &edited),
                 InspectorChange::Glyphs(edited) => self.document.apply_glyphs(&edited),
+                InspectorChange::File(edits) => edits
+                    .iter()
+                    .try_for_each(|edit| self.document.apply_project(edit)),
+                InspectorChange::Defaults(edits, edited) => {
+                    self.document.apply_defaults(&edits, &edited)
+                }
             };
 
             if let Err(error) = stored {
@@ -1108,5 +1203,9 @@ impl eframe::App for StudioApp {
         self.sync_face_texts();
 
         color_field::update(ui.ctx());
+
+        if let Some(screenshot) = &mut self.screenshot {
+            screenshot.update(ui.ctx());
+        }
     }
 }

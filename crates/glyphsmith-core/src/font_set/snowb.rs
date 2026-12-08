@@ -238,7 +238,7 @@ fn unused_name(name: &str, taken: &BTreeSet<String>) -> String {
 }
 
 /// A screen as the file names it: like its resource folder, or by device id.
-fn screen_name(screen: &ReferenceScreen) -> String {
+pub fn screen_name(screen: &ReferenceScreen) -> String {
     if ReferenceScreen::parse_qualified(&screen.device).is_some() || screen.device.is_empty() {
         crate::export::resource_folder(screen)
             .trim_start_matches("resources-")

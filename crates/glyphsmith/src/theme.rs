@@ -426,19 +426,40 @@ pub fn property_row<R>(ui: &mut Ui, label: &str, add_contents: impl FnOnce(&mut 
     .inner
 }
 
+/// Where a font's value for a setting comes from, as its row shows it.
+pub struct SettingState {
+    /// The font sets the value itself.
+    pub own: bool,
+    /// The value comes from `[defaults]`.
+    pub from_defaults: bool,
+    /// The menu offers to make the value the default, which the defaults themselves don't.
+    pub offer_default: bool,
+    /// Says where the value comes from, shown on hover.
+    pub hover: String,
+}
+
+/// What a setting's right-click menu was asked to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingAction {
+    /// Take the value from where the font inherits it again.
+    Reset,
+    /// Make the font's value the one every font takes unless it sets its own.
+    MakeDefault,
+    RemoveDefault,
+}
+
 /// A property row for a setting a font can take from elsewhere, returning its controls'
-/// result and whether resetting it was asked for.
+/// result and what its menu was asked to do.
 ///
-/// A value of the font's own shows its name in full colour with a dot, and right-clicking the
-/// name offers to reset it. `origin` says where the value comes from, shown on hover.
+/// A value of the font's own shows its name in full colour with a dot. Right-clicking the
+/// name offers to reset it or make it the default.
 pub fn setting_row<R>(
     ui: &mut Ui,
     label: &str,
-    own: bool,
-    origin: &str,
+    state: &SettingState,
     add_contents: impl FnOnce(&mut Ui) -> R,
-) -> (R, bool) {
-    let mut reset = false;
+) -> (R, Option<SettingAction>) {
+    let mut action = None;
     let inner = ui
         .horizontal(|ui| {
             ui.allocate_ui_with_layout(
@@ -446,7 +467,7 @@ pub fn setting_row<R>(
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.set_min_width(LABEL_WIDTH);
-                    reset = setting_label(ui, label, own, origin);
+                    action = setting_label(ui, label, state);
                 },
             );
 
@@ -454,28 +475,97 @@ pub fn setting_row<R>(
         })
         .inner;
 
-    (inner, reset)
+    (inner, action)
 }
 
-/// A setting's name, marked when the font sets it itself, returning whether reset was asked.
-pub fn setting_label(ui: &mut Ui, label: &str, own: bool, origin: &str) -> bool {
-    let text = if own {
+/// A setting's name, marked when the font sets it itself, returning what its menu was asked
+/// to do.
+pub fn setting_label(ui: &mut Ui, label: &str, state: &SettingState) -> Option<SettingAction> {
+    let text = if state.own {
         RichText::new(format!("{label} •"))
     } else {
         RichText::new(label).color(secondary_text_color(ui))
     };
     let response = ui
         .add(egui::Label::new(text).sense(egui::Sense::click()))
-        .on_hover_text(origin);
-    let mut reset = false;
+        .on_hover_text(&state.hover);
+    let mut action = None;
 
-    if own {
+    if state.own || state.from_defaults {
         context_menu(&response, |ui| {
-            reset = ui.button("Reset").clicked();
+            if state.own {
+                if ui.button("Reset").clicked() {
+                    action = Some(SettingAction::Reset);
+                }
+
+                if state.offer_default
+                    && ui
+                        .button("Set as Default for Every Font")
+                        .on_hover_text(
+                            "Moves the value into [defaults], for fonts without their own",
+                        )
+                        .clicked()
+                {
+                    action = Some(SettingAction::MakeDefault);
+                }
+            }
+
+            if state.from_defaults && ui.button("Remove from Defaults").clicked() {
+                action = Some(SettingAction::RemoveDefault);
+            }
         });
     }
 
-    reset
+    action
+}
+
+/// A one-line text field `width` wide that hands back what was typed once editing ends, with
+/// Return or by leaving the field, rather than on every keystroke.
+///
+/// Until then it keeps its own text, so a half-typed name never reaches the project.
+pub fn committed_text(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    current: &str,
+    hint: &str,
+    width: f32,
+) -> Option<String> {
+    let id = ui.make_persistent_id(id_salt);
+
+    committed_edit(ui, id, current, |ui, text| {
+        ui.add(
+            egui::TextEdit::singleline(text)
+                .id(id)
+                .hint_text(hint)
+                .desired_width(width),
+        )
+    })
+}
+
+fn committed_edit(
+    ui: &mut Ui,
+    id: egui::Id,
+    current: &str,
+    field: impl FnOnce(&mut Ui, &mut String) -> egui::Response,
+) -> Option<String> {
+    let mut text = ui
+        .data(|data| data.get_temp::<String>(id))
+        .unwrap_or_else(|| current.to_owned());
+    let response = field(ui, &mut text);
+
+    if response.lost_focus() {
+        ui.data_mut(|data| data.remove::<String>(id));
+
+        return (text != current).then_some(text);
+    }
+
+    if response.has_focus() {
+        ui.data_mut(|data| data.insert_temp(id, text));
+    } else {
+        ui.data_mut(|data| data.remove::<String>(id));
+    }
+
+    None
 }
 
 /// A short explanation in small secondary text, wrapped to the sidebar.

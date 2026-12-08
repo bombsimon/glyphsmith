@@ -8,6 +8,7 @@ use glyphsmith_core::device::DeviceCatalog;
 use glyphsmith_core::font_set::{FontSetDocument, SetFont, snowb};
 use glyphsmith_core::paths::project_stem;
 use glyphsmith_core::sbf::Project;
+use glyphsmith_core::target::ExportTarget;
 
 use crate::font_panel::FontEdit;
 
@@ -23,6 +24,28 @@ pub enum FontChange {
     Remove,
     /// Takes the settings of the font at this place, keeping its own screens and outputs.
     CopySettingsFrom(usize),
+}
+
+/// A change to the project file with its value spelled out, for what a font's project can't
+/// show, like the font it extends or the screen presets.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProjectEdit {
+    Target(ExportTarget),
+    /// A value outside the fonts, like `["output"]`, or `None` to remove it.
+    Value(Vec<String>, Option<toml::Value>),
+    /// A value in the edited font's own table, like `["extends"]`, or `None` to remove it.
+    FontValue(Vec<String>, Option<toml::Value>),
+    /// Adds a screen preset designed for the screen named.
+    AddPreset(String),
+    RenamePreset(String, String),
+    RemovePreset(String),
+    /// Renames one of the edited font's glyph groups.
+    RenameGroup(String, String),
+}
+
+/// A path in the file as the keys `toml_edit` takes.
+fn keys(path: &[String]) -> Vec<&str> {
+    path.iter().map(String::as_str).collect()
 }
 
 pub struct Document {
@@ -93,7 +116,54 @@ impl Document {
                 self.file.set_setting(self.active, key, value)
             }
             FontEdit::Reset(key) => self.file.reset_setting(self.active, key),
+            FontEdit::MakeDefault(key) => {
+                let value = self.font().own_value(&[key]).cloned().ok_or_else(|| {
+                    glyphsmith_core::font_set::FontSetError::Invalid(format!(
+                        "this font doesn't set {key} itself"
+                    ))
+                })?;
+                self.file.make_default(self.active, key, &value)
+            }
+            FontEdit::RemoveDefault(key) => self.file.set_project_value(&["defaults", key], None),
         });
+
+        self.stored(result.map_err(Into::into))
+    }
+
+    /// Writes the settings `edits` name, as `edited` has them, into `[defaults]`, where
+    /// resetting one removes it.
+    pub fn apply_defaults(&mut self, edits: &[FontEdit], edited: &Project) -> Result<()> {
+        let result = edits.iter().try_for_each(|edit| match edit {
+            FontEdit::Set(key) => {
+                let value = self.file.setting_of(edited, key)?;
+                self.file.set_default(key, Some(&value))
+            }
+            FontEdit::Reset(key) | FontEdit::RemoveDefault(key) => self.file.set_default(key, None),
+            // The defaults are already where a value is made the default.
+            FontEdit::MakeDefault(_) => Ok(()),
+        });
+
+        self.stored(result.map_err(Into::into))
+    }
+
+    /// Makes a change to the project file outside the font's settings.
+    pub fn apply_project(&mut self, edit: &ProjectEdit) -> Result<()> {
+        let file = &mut self.file;
+        let result = match edit {
+            ProjectEdit::Target(target) => file.set_target(*target),
+            ProjectEdit::Value(at, value) => file.set_project_value(&keys(at), value.as_ref()),
+            ProjectEdit::FontValue(at, value) => {
+                file.set_font_value(self.active, &keys(at), value.clone())
+            }
+            ProjectEdit::AddPreset(design) => file.add_screen_preset(design).map(drop),
+            ProjectEdit::RenamePreset(name, new_name) => {
+                file.rename_screen_preset(name, new_name).map(drop)
+            }
+            ProjectEdit::RemovePreset(name) => file.remove_screen_preset(name),
+            ProjectEdit::RenameGroup(name, new_name) => file
+                .rename_glyph_group(self.active, name, new_name)
+                .map(drop),
+        };
 
         self.stored(result.map_err(Into::into))
     }
@@ -215,6 +285,90 @@ mod tests {
             FontSetDocument::from_text(FACE, PathBuf::new(), &DeviceCatalog::default()).unwrap();
 
         Document::editing(file, None)
+    }
+
+    fn string(text: &str) -> toml::Value {
+        toml::Value::String(text.to_owned())
+    }
+
+    fn path(keys: &[&str]) -> Vec<String> {
+        keys.iter().map(|key| (*key).to_owned()).collect()
+    }
+
+    #[test]
+    fn writes_what_the_project_panel_and_font_structure_change() {
+        let mut document = document();
+        let mut big = toml::Table::new();
+        big.insert("file".to_owned(), string("date_big"));
+        big.insert("id".to_owned(), string("Big"));
+        let mut screens = toml::Table::new();
+        screens.insert("use".to_owned(), string("watch"));
+        screens.insert("fallback".to_owned(), toml::Value::Boolean(false));
+        document.select_font(1);
+
+        for edit in [
+            ProjectEdit::FontValue(
+                path(&["outputs"]),
+                Some(toml::Value::Array(vec![
+                    string("date"),
+                    toml::Value::Table(big),
+                ])),
+            ),
+            ProjectEdit::FontValue(path(&["screens"]), Some(toml::Value::Table(screens))),
+            ProjectEdit::Value(path(&["output"]), Some(string("fonts"))),
+            ProjectEdit::AddPreset("round-260x260".to_owned()),
+            ProjectEdit::RenamePreset("watch".to_owned(), "large".to_owned()),
+            ProjectEdit::Target(ExportTarget::Bmfont),
+        ] {
+            document.apply_project(&edit).unwrap();
+        }
+
+        assert_eq!(document.project.export_outputs.len(), 2);
+        assert!(document.project.design_size_in_screen_folder);
+        assert_eq!(document.font().screens_preset(), Some("large"));
+        assert_eq!(ExportTarget::of(&document.project), ExportTarget::Bmfont);
+        assert!(document.has_unsaved_changes);
+
+        document.select_font(0);
+        document
+            .apply(&[FontEdit::MakeDefault("size")], &document.project.clone())
+            .unwrap();
+
+        assert_eq!(
+            document.file.set().defaults["size"],
+            toml::Value::Integer(80)
+        );
+        assert_eq!(document.project.font().unwrap().size, 80);
+
+        // Extending the font that extends it would loop, so the file stays as it was.
+        let before = document.file.text();
+        let looped = ProjectEdit::FontValue(path(&["extends"]), Some(string("date")));
+
+        assert!(document.apply_project(&looped).is_err());
+        assert_eq!(document.file.text(), before);
+    }
+
+    #[test]
+    fn writes_the_defaults_their_controls_change() {
+        let mut document = document();
+        let mut defaults = document.file.defaults_font().unwrap().project;
+        defaults.layout.get_or_insert_default().spacing = 3;
+
+        document
+            .apply_defaults(&[FontEdit::Set("spacing")], &defaults)
+            .unwrap();
+
+        assert_eq!(
+            document.file.set().defaults["spacing"],
+            toml::Value::Integer(3)
+        );
+        assert_eq!(document.project.layout.unwrap().spacing, 3);
+
+        document
+            .apply_defaults(&[FontEdit::Reset("spacing")], &defaults)
+            .unwrap();
+
+        assert!(!document.file.set().defaults.contains_key("spacing"));
     }
 
     #[test]

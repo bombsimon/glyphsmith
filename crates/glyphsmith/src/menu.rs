@@ -13,6 +13,8 @@ pub enum Command {
     /// Makes a project from snowb `.sbf` files.
     ImportSnowb,
     Export,
+    /// What every font shares: the format, output folder, screen presets and defaults.
+    ProjectSettings,
     /// Writes each font as a snowb `.sbf`.
     ExportSnowb,
     ZoomIn,
@@ -25,11 +27,12 @@ pub enum Command {
 }
 
 impl Command {
-    const FILE: [Self; 7] = [
+    const FILE: [Self; 8] = [
         Self::New,
         Self::Open,
         Self::Save,
         Self::SaveAs,
+        Self::ProjectSettings,
         Self::ImportSnowb,
         Self::Export,
         Self::ExportSnowb,
@@ -62,6 +65,7 @@ impl Command {
             Self::SaveAs => "Save As…",
             Self::ImportSnowb => "Import snowb Projects…",
             Self::Export => "Export",
+            Self::ProjectSettings => "Project Settings…",
             Self::ExportSnowb => "Export as snowb Projects…",
             Self::ZoomIn => "Zoom In",
             Self::ZoomOut => "Zoom Out",
@@ -90,6 +94,7 @@ impl Command {
             Self::ZoomToFit => (command, Key::Num9),
             Self::Quit => (command, Key::Q),
             Self::ImportSnowb
+            | Self::ProjectSettings
             | Self::ExportSnowb
             | Self::Appearance(_)
             | Self::InstallCommandLineTool => {
@@ -351,6 +356,8 @@ mod native {
                     &PredefinedMenuItem::close_window(None),
                     &Self::item(Command::Save),
                     &Self::item(Command::SaveAs),
+                    &PredefinedMenuItem::separator(),
+                    &Self::item(Command::ProjectSettings),
                     &PredefinedMenuItem::separator(),
                     &Self::item(Command::ImportSnowb),
                     &Self::item(Command::Export),

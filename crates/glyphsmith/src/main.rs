@@ -10,6 +10,8 @@ mod font_picker;
 mod glyph_panel;
 mod menu;
 mod preview;
+mod project_panel;
+mod screenshot;
 mod text_input;
 mod theme;
 

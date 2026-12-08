@@ -5,22 +5,25 @@ use std::fs;
 use eframe::egui::{self, Align, ComboBox, DragValue, Layout, Slider, Ui};
 use glyphsmith_core::bmfont::{SOLID_FILL, fit_line_to_characters};
 use glyphsmith_core::font_file::extract_face;
-use glyphsmith_core::font_set::{Origin, SetFont};
+use glyphsmith_core::font_set::{FontSet, Origin, SetFont, font_title};
+use glyphsmith_core::fonts_xml::resource_id;
 use glyphsmith_core::installed_fonts::{InstalledFace, InstalledFamily};
 use glyphsmith_core::render::FontAxis;
 use glyphsmith_core::sbf::{Fill, Font, FontResource, Project, ReferenceScreen};
 use glyphsmith_core::screen_scale::reference_screen;
 
 use crate::color_field;
+use crate::document::ProjectEdit;
 use crate::font_names::FontNames;
 use crate::font_picker::InstalledFontPicker;
 use crate::text_input::{color_from_css, color_to_css};
-use crate::theme;
+use crate::theme::{self, SettingAction, SettingState};
 
 /// snowb's stroke placements, in the order it numbers them.
 const STROKE_MODES: [(i32, &str); 3] = [(0, "Outside"), (1, "Center"), (2, "Inside")];
 const LIST_ROW_HEIGHT: f32 = 24.0;
 const STYLE_MENU_WIDTH: f32 = 110.0;
+const REMOVE_BUTTON_WIDTH: f32 = 22.0;
 
 /// A change to one of the font's settings, named by its key in the project file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,11 +32,16 @@ pub enum FontEdit {
     Set(&'static str),
     /// The font takes the setting from where it inherits it again.
     Reset(&'static str),
+    /// The font's own value moves into `[defaults]`.
+    MakeDefault(&'static str),
+    /// `[defaults]` no longer sets it.
+    RemoveDefault(&'static str),
 }
 
 /// Where a font's settings come from, to show beside them.
 struct Origins<'a> {
     font: &'a SetFont,
+    editing_defaults: bool,
     edits: Vec<FontEdit>,
 }
 
@@ -46,30 +54,53 @@ impl Origins<'_> {
         key: &'static str,
         add: impl FnOnce(&mut Ui) -> bool,
     ) {
-        let (own, origin) = self.describe(key);
-        let (changed, reset) = theme::setting_row(ui, label, own, &origin, add);
-        self.record(key, changed, reset);
+        let (changed, action) = theme::setting_row(ui, label, &self.state(key), add);
+        self.act(key, action);
+        self.record(key, changed);
+    }
+
+    /// The name of the setting `key` on its own, for settings with controls of their own below.
+    fn label(&mut self, ui: &mut Ui, label: &str, key: &'static str) {
+        let action = theme::setting_label(ui, label, &self.state(key));
+        self.act(key, action);
     }
 
     /// Records an edit made outside a row, like a whole list.
-    fn record(&mut self, key: &'static str, changed: bool, reset: bool) {
-        if reset {
-            self.edits.push(FontEdit::Reset(key));
-        } else if changed {
+    fn record(&mut self, key: &'static str, changed: bool) {
+        if changed {
             self.edits.push(FontEdit::Set(key));
         }
     }
 
+    fn act(&mut self, key: &'static str, action: Option<SettingAction>) {
+        let edit = match action {
+            Some(SettingAction::Reset) => FontEdit::Reset(key),
+            Some(SettingAction::MakeDefault) => FontEdit::MakeDefault(key),
+            Some(SettingAction::RemoveDefault) => FontEdit::RemoveDefault(key),
+            None => return,
+        };
+
+        self.edits.push(edit);
+    }
+
     /// Whether the font sets `key` itself, and a sentence saying where the value comes from.
-    fn describe(&self, key: &str) -> (bool, String) {
-        match self.font.origin(&[key]) {
-            Origin::Own => (
-                true,
-                "Set in this font. Right-click to reset it.".to_owned(),
-            ),
-            Origin::Font(name) => (false, format!("From fonts.{name}")),
-            Origin::Defaults => (false, "From [defaults]".to_owned()),
-            Origin::Unlisted => (false, "Glyphsmith's default".to_owned()),
+    fn state(&self, key: &str) -> SettingState {
+        let origin = self.font.origin(&[key]);
+        let hover = match &origin {
+            Origin::Own if self.editing_defaults => {
+                "Set in [defaults]. Right-click to remove it.".to_owned()
+            }
+            Origin::Own => "Set in this font. Right-click to reset it.".to_owned(),
+            Origin::Font(name) => format!("From fonts.{name}"),
+            Origin::Defaults => "From [defaults]. Right-click to remove it there.".to_owned(),
+            Origin::Unlisted => "Glyphsmith's default".to_owned(),
+        };
+
+        SettingState {
+            own: origin == Origin::Own,
+            from_defaults: origin == Origin::Defaults,
+            offer_default: !self.editing_defaults,
+            hover,
         }
     }
 }
@@ -82,9 +113,26 @@ enum FontAction {
     Remove(usize),
 }
 
+/// What the font panel shows a font with: the project it's in and the font itself.
+pub struct FontContext<'a> {
+    pub set: &'a FontSet,
+    pub font: &'a SetFont,
+    pub font_names: &'a FontNames,
+    /// The previewed screen, which the size is shown for.
+    pub screen: Option<&'a ReferenceScreen>,
+    /// The font is `[defaults]`, whose settings every font takes.
+    pub editing_defaults: bool,
+}
+
 pub struct FontPanel {
     pub error: Option<String>,
     picker: InstalledFontPicker,
+}
+
+impl Default for FontPanel {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl FontPanel {
@@ -95,42 +143,69 @@ impl FontPanel {
         }
     }
 
-    /// Shows the settings of `font`, edited on `project`, returning which changed.
-    ///
-    /// `screen` is the previewed screen, which the size is shown for.
+    /// Shows how a font looks, edited on `project`, returning which settings changed.
     pub fn ui(
         &mut self,
         ui: &mut Ui,
         project: &mut Project,
-        font: &SetFont,
-        font_names: &FontNames,
-        screen: Option<&ReferenceScreen>,
+        context: &FontContext,
     ) -> Vec<FontEdit> {
+        let FontContext {
+            font,
+            font_names,
+            screen,
+            editing_defaults,
+            ..
+        } = *context;
         let mut origins = Origins {
             font,
+            editing_defaults,
             edits: Vec::new(),
         };
 
         theme::section(ui, "Fonts", |ui| {
             let changed = self.font_files(ui, project, font_names.names());
-            let (own, origin) = origins.describe("sources");
-            let reset = own && theme::setting_label(ui, "Sources", own, &origin);
-            origins.record("sources", changed, reset);
+            origins.label(ui, "Sources", "sources");
+            origins.record("sources", changed);
             Self::variations(ui, project, font_names.axes(), &mut origins);
         });
         theme::section(ui, "Size", |ui| {
-            self.size(ui, project, screen, &mut origins)
+            self.size(ui, project, screen, &mut origins);
         });
         theme::section(ui, "Included Characters", |ui| {
-            let (own, origin) = origins.describe("text");
-            let reset = theme::setting_label(ui, "Characters", own, &origin);
+            origins.label(ui, "Characters", "text");
             let changed = Self::characters(ui, project);
-            origins.record("text", changed, reset);
+            origins.record("text", changed);
         });
         theme::section(ui, "Appearance", |ui| {
             Self::colors(ui, project, &mut origins)
         });
         theme::section(ui, "Page", |ui| Self::layout(ui, project, &mut origins));
+
+        origins.edits
+    }
+
+    /// Where a font is built for and written to: the font it takes settings from, its
+    /// screens and its files, returning the settings changed and writing the rest to
+    /// `file_edits`.
+    pub fn export_ui(
+        ui: &mut Ui,
+        project: &Project,
+        context: &FontContext,
+        file_edits: &mut Vec<ProjectEdit>,
+    ) -> Vec<FontEdit> {
+        let FontContext { set, font, .. } = *context;
+        let mut origins = Origins {
+            font,
+            editing_defaults: false,
+            edits: Vec::new(),
+        };
+
+        theme::section(ui, "Extends", |ui| base_font(ui, set, font, file_edits));
+        theme::section(ui, "Screens", |ui| {
+            screens(ui, project, set, &mut origins, file_edits);
+        });
+        theme::section(ui, "Files", |ui| outputs(ui, set, font, file_edits));
 
         origins.edits
     }
@@ -142,20 +217,6 @@ impl FontPanel {
         screen: Option<&ReferenceScreen>,
         origins: &mut Origins,
     ) {
-        if let Some(reference) = reference_screen(project) {
-            let others = project.export_screens.len();
-            let designed_for = match others {
-                0 => describe_screen(reference),
-                1 => format!("{}, and 1 other size", describe_screen(reference)),
-                others => format!("{}, and {others} other sizes", describe_screen(reference)),
-            };
-
-            theme::property_row(ui, "Designed for", |ui| {
-                ui.add(egui::Label::new(designed_for).truncate())
-                    .on_hover_text("Pixel values are for this screen, from the font's screens");
-            });
-        }
-
         let font = project.font_mut();
         origins.row(ui, "Size", "size", |ui| Self::size_field(ui, font, screen));
         origins.row(ui, "Line height", "line_height", |ui| {
@@ -169,8 +230,8 @@ impl FontPanel {
         });
 
         if self.fit_line_button(ui, project) {
-            origins.record("line_height", true, false);
-            origins.record("y_offset", true, false);
+            origins.record("line_height", true);
+            origins.record("y_offset", true);
         }
 
         let font = project.font_mut();
@@ -394,22 +455,21 @@ impl FontPanel {
     /// A slider for each axis of the variable fonts, such as weight, set for every font.
     fn variations(ui: &mut Ui, project: &mut Project, axes: &[FontAxis], origins: &mut Origins) {
         let mut changed = false;
-        let mut reset = false;
 
         for axis in axes {
             let settings = &mut project.font_mut().variation_settings;
             let stored = settings.get(&axis.tag).copied();
             let mut value = stored.unwrap_or(axis.default);
-            let (own, origin) = origins.describe("variations");
 
-            reset |= theme::setting_row(ui, &axis.name, own, &origin, |ui| {
-                let slider = Slider::new(&mut value, axis.min..=axis.max).step_by(1.0);
+            let (_, action) =
+                theme::setting_row(ui, &axis.name, &origins.state("variations"), |ui| {
+                    let slider = Slider::new(&mut value, axis.min..=axis.max).step_by(1.0);
 
-                if ui.add(slider).double_clicked() {
-                    value = axis.default;
-                }
-            })
-            .1;
+                    if ui.add(slider).double_clicked() {
+                        value = axis.default;
+                    }
+                });
+            origins.act("variations", action);
 
             // The font's own default needs no setting, which keeps files from listing it.
             let wanted = (value != axis.default).then_some(value);
@@ -430,7 +490,7 @@ impl FontPanel {
             );
         }
 
-        origins.record("variations", changed, reset);
+        origins.record("variations", changed);
     }
 
     /// A font in the list: its name, its style when its family has several, its role, and a
@@ -529,9 +589,8 @@ impl FontPanel {
             changed
         });
 
-        let (own, origin) = origins.describe("stroke");
         let mut changed = false;
-        let (_, reset) = theme::setting_row(ui, "Stroke", own, &origin, |ui| {
+        let (_, action) = theme::setting_row(ui, "Stroke", &origins.state("stroke"), |ui| {
             ui.add_enabled_ui(style.use_stroke, |ui| {
                 changed |= Self::color_button(ui, stroke);
                 changed |= ui
@@ -561,7 +620,8 @@ impl FontPanel {
             style.stroke = Some(stroke_settings);
         }
 
-        origins.record("stroke", changed, reset);
+        origins.act("stroke", action);
+        origins.record("stroke", changed);
     }
 
     fn layout(ui: &mut Ui, project: &mut Project, origins: &mut Origins) {
@@ -581,6 +641,32 @@ impl FontPanel {
                 &mut layout.spacing,
                 0..=32,
                 "Gap between glyphs on the page",
+            )
+        });
+
+        let metric = project.global_adjust_metric.get_or_insert_default();
+        origins.row(ui, "Offset X", "x_offset", |ui| {
+            theme::pixel_input(
+                ui,
+                &mut metric.x_offset,
+                -100..=100,
+                "Moves every glyph right, or left when negative",
+            )
+        });
+        origins.row(ui, "Offset Y", "y_offset", |ui| {
+            theme::pixel_input(
+                ui,
+                &mut metric.y_offset,
+                -100..=100,
+                "Moves every glyph down, or up when negative",
+            )
+        });
+        origins.row(ui, "Advance", "x_advance", |ui| {
+            theme::pixel_input(
+                ui,
+                &mut metric.x_advance,
+                -100..=100,
+                "Space added after every glyph, or taken away when negative",
             )
         });
     }
@@ -624,5 +710,411 @@ fn describe_screen(screen: &ReferenceScreen) -> String {
         format!("a {size} screen")
     } else {
         format!("{}, {size}", screen.device)
+    }
+}
+
+/// The font this one takes the settings it doesn't set from.
+fn base_font(ui: &mut Ui, set: &FontSet, font: &SetFont, file_edits: &mut Vec<ProjectEdit>) {
+    let current = font
+        .own_value(&["extends"])
+        .and_then(toml::Value::as_str)
+        .map(str::to_owned);
+    let mut chosen = current.clone();
+    // A font can't take settings from itself, even through others.
+    let candidates: Vec<&SetFont> = set
+        .fonts
+        .iter()
+        .filter(|other| other.name != font.name && !extends(set, other, &font.name))
+        .collect();
+
+    theme::property_row(ui, "Font", |ui| {
+        ComboBox::from_id_salt("extends")
+            .selected_text(chosen.as_deref().map_or("Nothing".to_owned(), font_title))
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut chosen, None, "Nothing");
+
+                for other in candidates {
+                    ui.selectable_value(
+                        &mut chosen,
+                        Some(other.name.clone()),
+                        font_title(&other.name),
+                    );
+                }
+            });
+    });
+    theme::caption(
+        ui,
+        "A variant takes every setting it doesn't set itself from this font, then from the \
+         project's defaults. Use it for a larger or smaller copy of a font.",
+    );
+
+    if chosen != current {
+        file_edits.push(ProjectEdit::FontValue(
+            vec!["extends".to_owned()],
+            chosen.map(toml::Value::String),
+        ));
+    }
+}
+
+/// Whether `font` extends `name`, directly or through others.
+fn extends(set: &FontSet, font: &SetFont, name: &str) -> bool {
+    let mut current = font;
+
+    // Loops are refused when the file is read, so the chain ends.
+    for _ in 0..set.fonts.len() {
+        let Some(base) = current
+            .own_value(&["extends"])
+            .and_then(toml::Value::as_str)
+        else {
+            return false;
+        };
+
+        if base == name {
+            return true;
+        }
+
+        let Some(next) = set.fonts.iter().find(|other| other.name == base) else {
+            return false;
+        };
+        current = next;
+    }
+
+    false
+}
+
+/// The screen preset the font is designed and scaled with, and what the font changes of it.
+fn screens(
+    ui: &mut Ui,
+    project: &Project,
+    set: &FontSet,
+    origins: &mut Origins,
+    file_edits: &mut Vec<ProjectEdit>,
+) {
+    let current = origins.font.screens_preset().map(str::to_owned);
+    let overrides = origins
+        .font
+        .value(&["screens"])
+        .and_then(toml::Value::as_table);
+    let design_override = overrides
+        .and_then(|choice| choice.get("design"))
+        .and_then(toml::Value::as_str)
+        .map(str::to_owned);
+    let fallback_override = overrides
+        .and_then(|choice| choice.get("fallback"))
+        .and_then(toml::Value::as_bool);
+    let mut chosen = current.clone();
+
+    let (_, action) = theme::setting_row(ui, "Preset", &origins.state("screens"), |ui| {
+        ComboBox::from_id_salt("screens")
+            .selected_text(chosen.as_deref().unwrap_or("None"))
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut chosen, None, "None");
+
+                for preset in set.screen_presets.keys() {
+                    ui.selectable_value(&mut chosen, Some(preset.clone()), preset);
+                }
+            });
+    });
+    origins.act("screens", action);
+
+    if chosen != current {
+        let value = chosen
+            .map(|preset| screens_value(&preset, design_override.as_deref(), fallback_override));
+        file_edits.push(ProjectEdit::FontValue(vec!["screens".to_owned()], value));
+
+        return;
+    }
+
+    let Some(preset_name) = current else {
+        theme::caption(
+            ui,
+            "Built once, at its size, for no screen in particular. Pick a preset to design \
+             for one screen and scale to others. Presets are made in Project Settings.",
+        );
+
+        return;
+    };
+    let preset = set
+        .screen_presets
+        .get(&preset_name)
+        .cloned()
+        .unwrap_or_default();
+
+    if let Some(reference) = reference_screen(project) {
+        let others = project.export_screens.len();
+        let sizes = match others {
+            0 => String::new(),
+            1 => " and scaled to 1 other size".to_owned(),
+            others => format!(" and scaled to {others} other sizes"),
+        };
+        theme::caption(
+            ui,
+            format!(
+                "Designed for {}{sizes}. Sizes in this font are pixels on that screen.",
+                describe_screen(reference)
+            ),
+        );
+    }
+
+    let mut typed = None;
+    let mut toggled = false;
+    let mut fallback = fallback_override.unwrap_or(preset.fallback);
+
+    egui::CollapsingHeader::new("Customize for this font")
+        .id_salt("customize screens")
+        .default_open(design_override.is_some() || fallback_override.is_some())
+        .show(ui, |ui| {
+            typed = theme::property_row(ui, "Design for", |ui| {
+                let width = ui.available_width();
+                theme::committed_text(
+                    ui,
+                    "screens design",
+                    design_override.as_deref().unwrap_or(""),
+                    preset.design.as_deref().unwrap_or("round-454x454"),
+                    width,
+                )
+            })
+            .map(|typed| typed.trim().to_owned());
+            toggled = theme::property_row(ui, "", |ui| {
+                ui.checkbox(&mut fallback, "Design size is the fallback")
+                    .on_hover_text(
+                        "Writes the design size into the output folder, which watches \
+                         without a folder of their own load. Otherwise it goes in its \
+                         screen's own folder.",
+                    )
+                    .changed()
+            });
+            theme::caption(ui, "Changes the preset for this font only.");
+        });
+
+    if typed.is_none() && !toggled {
+        return;
+    }
+
+    let design = match typed {
+        Some(typed) => {
+            (!typed.is_empty() && Some(&typed) != preset.design.as_ref()).then_some(typed)
+        }
+        None => design_override,
+    };
+    let fallback = (fallback != preset.fallback).then_some(fallback);
+    file_edits.push(ProjectEdit::FontValue(
+        vec!["screens".to_owned()],
+        Some(screens_value(&preset_name, design.as_deref(), fallback)),
+    ));
+}
+
+/// A preset by name, or with the design or fallback the font changes of it.
+fn screens_value(preset: &str, design: Option<&str>, fallback: Option<bool>) -> toml::Value {
+    if design.is_none() && fallback.is_none() {
+        return toml::Value::String(preset.to_owned());
+    }
+
+    let mut choice = toml::Table::new();
+    choice.insert("use".to_owned(), toml::Value::String(preset.to_owned()));
+
+    if let Some(design) = design {
+        choice.insert("design".to_owned(), toml::Value::String(design.to_owned()));
+    }
+
+    if let Some(fallback) = fallback {
+        choice.insert("fallback".to_owned(), toml::Value::Boolean(fallback));
+    }
+
+    toml::Value::Table(choice)
+}
+
+/// The files a font writes and the ids `fonts.xml` declares them under.
+fn outputs(ui: &mut Ui, set: &FontSet, font: &SetFont, file_edits: &mut Vec<ProjectEdit>) {
+    let listed: Vec<(String, String)> = font
+        .own_value(&["outputs"])
+        .and_then(toml::Value::as_array)
+        .map(|outputs| outputs.iter().filter_map(output_entry).collect())
+        .unwrap_or_default();
+    // Without a list the font writes one file under its own name, edited like a listed one.
+    let mut rows = if listed.is_empty() {
+        vec![(font.name.clone(), String::new())]
+    } else {
+        listed
+    };
+    let mut changed = false;
+    let mut removed = None;
+    let can_remove = rows.len() > 1;
+    let spacing = ui.spacing().item_spacing.x;
+    let remove_width = if can_remove {
+        REMOVE_BUTTON_WIDTH + spacing
+    } else {
+        0.0
+    };
+    let field_width = ((ui.available_width() - remove_width - spacing) / 2.0).max(40.0);
+
+    ui.horizontal(|ui| {
+        for heading in ["File", "Id in fonts.xml"] {
+            ui.allocate_ui_with_layout(
+                egui::vec2(field_width, 16.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_min_width(field_width);
+                    ui.label(egui::RichText::new(heading).small());
+                },
+            );
+        }
+    });
+
+    for (index, (file, id)) in rows.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            if let Some(typed) =
+                theme::committed_text(ui, ("output file", index), file, "file", field_width)
+            {
+                let typed = typed.trim().trim_end_matches(".fnt").to_owned();
+
+                if !typed.is_empty() {
+                    *file = typed;
+                    changed = true;
+                }
+            }
+
+            if let Some(typed) = theme::committed_text(
+                ui,
+                ("output id", index),
+                id,
+                &resource_id(file),
+                field_width,
+            ) {
+                *id = typed.trim().to_owned();
+                changed = true;
+            }
+
+            if can_remove
+                && ui
+                    .add_sized([REMOVE_BUTTON_WIDTH, 20.0], egui::Button::new("×"))
+                    .on_hover_text("Stop writing this file")
+                    .clicked()
+            {
+                removed = Some(index);
+            }
+        });
+    }
+
+    if let Some(index) = removed {
+        rows.remove(index);
+        changed = true;
+    }
+
+    if ui
+        .button("Add File")
+        .on_hover_text("Write the font under another name too")
+        .clicked()
+    {
+        let taken = |name: &str| rows.iter().any(|(file, _)| file == name);
+        let file = (2..)
+            .map(|number| format!("{}_{number}", font.name))
+            .find(|name| !taken(name))
+            .unwrap_or_default();
+        rows.push((file, String::new()));
+        changed = true;
+    }
+
+    theme::caption(
+        ui,
+        format!(
+            "Each file is written to {}/<file>.fnt, and to the folder of every other screen \
+             size. A watch face loads it by its id, the file name in PascalCase unless you \
+             give one. Two files let one font stand in for two ids, like a small date for \
+             both Date and DateLarge.",
+            set.output
+        ),
+    );
+
+    if !changed {
+        return;
+    }
+
+    let default_only = rows.len() == 1 && rows[0].0 == font.name && rows[0].1.is_empty();
+    let value = (!default_only).then(|| {
+        toml::Value::Array(
+            rows.iter()
+                .map(|(file, id)| {
+                    if id.is_empty() {
+                        return toml::Value::String(file.clone());
+                    }
+
+                    let mut output = toml::Table::new();
+                    output.insert("file".to_owned(), toml::Value::String(file.clone()));
+                    output.insert("id".to_owned(), toml::Value::String(id.clone()));
+
+                    toml::Value::Table(output)
+                })
+                .collect(),
+        )
+    });
+    file_edits.push(ProjectEdit::FontValue(vec!["outputs".to_owned()], value));
+}
+
+/// A listed output as its file and id, the id empty when it's the file's own.
+fn output_entry(output: &toml::Value) -> Option<(String, String)> {
+    match output {
+        toml::Value::String(file) => Some((file.clone(), String::new())),
+        toml::Value::Table(output) => Some((
+            output.get("file")?.as_str()?.to_owned(),
+            output
+                .get("id")
+                .and_then(toml::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        )),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use glyphsmith_core::device::DeviceCatalog;
+
+    use super::*;
+
+    #[test]
+    fn writes_a_preset_by_name_unless_the_font_changes_it() {
+        assert_eq!(
+            screens_value("large", None, None),
+            toml::Value::String("large".to_owned())
+        );
+
+        let changed = screens_value("large", Some("fr965"), Some(false));
+        let changed = changed.as_table().unwrap();
+
+        assert_eq!(changed["use"].as_str(), Some("large"));
+        assert_eq!(changed["design"].as_str(), Some("fr965"));
+        assert_eq!(changed["fallback"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn reads_outputs_written_either_way() {
+        let mut with_id = toml::Table::new();
+        with_id.insert("file".to_owned(), toml::Value::String("big".to_owned()));
+        with_id.insert("id".to_owned(), toml::Value::String("Big".to_owned()));
+
+        assert_eq!(
+            output_entry(&toml::Value::String("date".to_owned())),
+            Some(("date".to_owned(), String::new()))
+        );
+        assert_eq!(
+            output_entry(&toml::Value::Table(with_id)),
+            Some(("big".to_owned(), "Big".to_owned()))
+        );
+    }
+
+    #[test]
+    fn finds_fonts_extending_one_through_others() {
+        let text = "output = \"fonts\"\n\n[defaults]\ntext = \"1\"\nsize = 10\n\n\
+                    [fonts.a]\n\n[fonts.b]\nextends = \"a\"\n\n[fonts.c]\nextends = \"b\"\n";
+        let set = FontSet::parse(text, Path::new(""), &DeviceCatalog::default()).unwrap();
+
+        assert!(extends(&set, &set.fonts[2], "a"));
+        assert!(!extends(&set, &set.fonts[0], "c"));
     }
 }

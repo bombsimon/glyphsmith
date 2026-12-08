@@ -46,8 +46,8 @@ Try the [examples] to see it in action.
 | Playdate          | `name.fnt`, `name-table-W-H.png` | 1-bit black on transparent |
 
 A project names its target with `target = "connect-iq"`, `"bmfont"` or
-`"playdate"`, and Connect IQ when it doesn't. The studio sets it under
-**Project** in the sidebar.
+`"playdate"`, and Connect IQ when it doesn't. The studio sets it in Project
+Settings.
 
 ## Installing
 
@@ -188,24 +188,33 @@ glyphsmith                    # start a new project
 glyphsmith face.toml          # open a project
 ```
 
-- **Toolbar**: pick the watch to preview on, zoom, and **Export**, which
-  builds every font like `gsmith build`.
+- **Toolbar**: pick the watch to preview on, zoom, **Project Settings**, and
+  **Export**, which builds every font like `gsmith build`.
 - **Font tabs**: one per font. Right-click a tab to rename, duplicate, add a
   variant extending it, copy another font's settings or remove it, or
   double-click it to rename. **+** adds a font with the sources and screens
   of the one being edited. Tabs show `date_small` as "Date small", and a new
   name is written back the same way.
-- **Sidebar** (left): the format every font is built for, where devices come
-  from and the background, the texts on the face, every glyph, and the
-  exported page.
+- **Sidebar** (left): where devices come from and the background, the texts
+  on the face, every glyph, and the exported page.
 - **Preview** (middle): the whole face, each text drawn in the font the
-  previewed watch would load under its id. Drag texts into place.
-- **Inspector** (right): the font, the selected glyph or the selected text.
-  A dot marks a setting the font sets itself, and hovering a setting's name
-  says where an inherited one comes from. Right-click to reset it. A glyph
-  says which glyph group an edit goes into.
-- **File** menu: New, Open, Save, Save As, Import snowb Projects…, Export,
-  and Export as snowb Projects….
+  previewed watch would load under its id. Drag texts into place. Clicking a
+  text edits the font it's drawn in.
+- **Inspector** (right), about the font being edited:
+  - **Font**: how it looks. A dot marks a setting the font sets itself, and
+    hovering a setting's name says where an inherited one comes from.
+    Right-click to reset it, make it the default for every font, or remove it
+    from `[defaults]`.
+  - **Export**: the font it extends, the screen preset it's designed with,
+    and the files it writes with their ids.
+  - **Glyph**: the selected glyph, and the name and characters of the glyph
+    group an edit goes into.
+  - **Text**: the selected text on the face.
+- **Project Settings**: what every font shares, in three panes. General has
+  the format and output folder, Screen Presets the presets fonts pick, and
+  Defaults the settings under every font, with the same controls as a font.
+- **File** menu: New, Open, Save, Save As, Project Settings…, Import snowb
+  Projects…, Export, and Export as snowb Projects….
 - **View** menu: zoom, and an Appearance choice of System, Light or Dark.
 
 An edit only writes the setting it changed, into the font's own table, so
@@ -319,6 +328,16 @@ cargo test
 cargo clippy --all-features --tests
 cargo fmt --all
 ```
+
+To check the studio's layout without a screen recorder, have it save a
+screenshot of a view and quit:
+
+```sh
+GLYPHSMITH_SCREENSHOT=shot.png GLYPHSMITH_VIEW=export glyphsmith face.toml
+```
+
+The views are the inspector's tabs, `font`, `export`, `glyph` and `text`, and
+`settings-general`, `settings-screenpresets` and `settings-defaults`.
 
 See [DESIGN.md] for how it works and how it's structured.
 

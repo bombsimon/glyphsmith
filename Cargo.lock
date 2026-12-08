@@ -1544,6 +1544,7 @@ dependencies = [
  "serde",
  "tempfile",
  "tiny-skia 0.12.0",
+ "toml",
  "windows-sys 0.101.0",
  "winreg",
 ]
