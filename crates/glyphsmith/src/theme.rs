@@ -344,16 +344,43 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = GAP;
-                // Narrow segments still fit their label.
-                ui.spacing_mut().button_padding.x = 4.0;
 
                 for (option, label) in options {
-                    let button = egui::Button::selectable(*value == *option, *label)
-                        .truncate()
-                        .corner_radius(CornerRadius::same(5));
+                    let selected = *value == *option;
+                    let (rect, response) = ui.allocate_exact_size(
+                        egui::vec2(width, segment_height),
+                        egui::Sense::click(),
+                    );
+                    let visuals = ui.visuals();
+                    let fill = if selected {
+                        Some(visuals.selection.bg_fill)
+                    } else if response.hovered() {
+                        Some(visuals.widgets.hovered.weak_bg_fill)
+                    } else {
+                        None
+                    };
+                    let text_color = if selected {
+                        visuals.selection.stroke.color
+                    } else {
+                        visuals.widgets.inactive.text_color()
+                    };
 
-                    if ui.add_sized([width, segment_height], button).clicked() && *value != *option
-                    {
+                    if let Some(fill) = fill {
+                        ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
+                    }
+
+                    // Every label is laid out alike and centred on the segment, so selecting one
+                    // never shifts it against the others.
+                    let galley = egui::WidgetText::from(*label).into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Truncate),
+                        rect.width() - 8.0,
+                        TextStyle::Button,
+                    );
+                    let position = rect.center() - galley.size() / 2.0;
+                    ui.painter().galley(position, galley, text_color);
+
+                    if response.clicked() && !selected {
                         *value = *option;
                         changed = true;
                     }
