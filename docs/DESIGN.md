@@ -70,7 +70,7 @@ fallback = false                # design size in its own folder, not the fallbac
 sizes = ["semiround-215x180"]
 
 [fonts.date]
-screens = "large"               # or { use = "large", design = "…", fallback = … }
+screens = "large"               # or { use = "large", design = "…" }
 text = "0123456789MONTUE"
 size = 24
 
@@ -102,9 +102,10 @@ order, so a later one wins.
 
 A font writes `<output>/<name>.fnt`, declared in `fonts.xml` under its name in
 PascalCase, unless `outputs` names other files or ids. `outputs` is never
-inherited, so a variant writes its own file instead of over its base's. Building refuses two fonts writing the same file, and an id with no
-font in the plain output folder, which watches without a folder of their own
-fall back to. The studio shows these as problems instead of refusing to open.
+inherited, so a variant writes its own file instead of over its base's.
+Building refuses two fonts writing the same file, and an id with no font in
+the plain output folder, which watches without a folder of their own fall
+back to. The studio shows these as problems instead of refusing to open.
 
 Screens are written like their resource folders, `round-454x454`, or as an
 SDK device id. A BMFont or Playdate font needs no `screens`: it's built once,

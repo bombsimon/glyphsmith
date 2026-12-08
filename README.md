@@ -142,9 +142,9 @@ y = 0.45
 
 - `[screens.<name>]` presets name the screen sizes are chosen for, the other
   sizes scaled from it, and with `fallback = false` that the design size
-  goes in its screen's own folder, not the fallback other watches load. A preset can `include`
-  others. Screens are written like their folders, `round-454x454`, or as an
-  SDK device id like `fr965`.
+  goes in its screen's own folder, not the fallback other watches load. A
+  preset can `include` others. Screens are written like their folders,
+  `round-454x454`, or as an SDK device id like `fr965`.
 - Each `[fonts.<name>]` writes `<output>/<name>.fnt`, declared in `fonts.xml`
   as `<Name>` in PascalCase, unless `outputs` lists other files, like
   `outputs = ["date", { file = "date_large", id = "DateLarge" }]`.
@@ -201,8 +201,8 @@ glyphsmith face.toml          # open a project
   previewed watch would load under its id. Drag texts into place: they snap
   to the screen's centre and to the edges and centres of other texts, with a
   guide showing what they line up with. Hold ⌘ (Ctrl elsewhere) to place
-  freely. The arrow keys move the selected text a pixel, or ten with Shift. Clicking a
-  text edits the font it's drawn in.
+  freely. The arrow keys move the selected text a pixel, or ten with Shift.
+  Clicking a text edits the font it's drawn in.
 - **Inspector** (right), about the font being edited:
   - **Font**: how it looks. A dot marks a setting the font sets itself, and
     hovering a setting's name says where an inherited one comes from.
@@ -235,8 +235,8 @@ gsmith export face.toml -o snowb            # each font as a .sbf
 Import makes a font of each `.sbf`, writes embedded fonts next to the project
 and says what a project can't hold, like gradients and shadows. Each line of
 snowb's preview text becomes a text on the face. In the studio, an import
-opens unsaved, and its embedded fonts are written when it's first saved. Export writes
-each font at its design size, which snowb opens as designed.
+opens unsaved, and its embedded fonts are written when it's first saved.
+Export writes each font at its design size, which snowb opens as designed.
 
 A font file is found relative to the project, and an installed font by its
 PostScript name. A font that can't be found is listed as missing, and an
