@@ -20,6 +20,16 @@ pub const LABEL_WIDTH: f32 = 96.0;
 /// Space between a sidebar's edge and its contents.
 pub const SIDEBAR_MARGIN: Margin = Margin::symmetric(14, 12);
 const CONTROL_HEIGHT: f32 = 26.0;
+const CONTROL_RADIUS: u8 = 6;
+/// The width of every border, part of the gap between nested corners.
+const BORDER_WIDTH: u8 = 1;
+/// Space inside a menu's border, around its items.
+const MENU_PADDING: u8 = 5;
+/// Space inside a list's border, around its rows.
+const LIST_PADDING: u8 = 3;
+/// Space inside a segmented control's border, around the selected segment.
+const SEGMENT_PADDING: u8 = 2;
+const SEGMENT_RADIUS: u8 = 4;
 /// Width of every number field, so values line up in a column like a native inspector.
 pub const NUMBER_FIELD_WIDTH: f32 = 72.0;
 const FOCUS_RING_WIDTH: f32 = 2.0;
@@ -35,6 +45,12 @@ const SEMIBOLD_FAMILY: &str = "semibold";
 const SYSTEM_FONT: &str = "system-ui";
 const SYSTEM_FONT_SEMIBOLD: &str = "system-ui-semibold";
 const SEMIBOLD_WEIGHT: f32 = 600.0;
+
+/// The corner radius around something rounded by `inner`, `gap` away, so both corners curve
+/// around the same centre and the gap stays even through the bend.
+const fn concentric(inner: u8, gap: u8) -> u8 {
+    inner + gap
+}
 
 /// The colours of one appearance, close to the platform's own controls.
 struct Palette {
@@ -104,8 +120,8 @@ impl Palette {
         WidgetVisuals {
             bg_fill: fill,
             weak_bg_fill: fill,
-            bg_stroke: Stroke::new(1.0, border),
-            corner_radius: CornerRadius::same(6),
+            bg_stroke: Stroke::new(f32::from(BORDER_WIDTH), border),
+            corner_radius: CornerRadius::same(CONTROL_RADIUS),
             fg_stroke: Stroke::new(1.0, self.text),
             expansion: 0.0,
         }
@@ -142,9 +158,12 @@ impl Palette {
             warn_fg_color: self.warning,
             error_fg_color: self.error,
             window_corner_radius: CornerRadius::same(10),
-            menu_corner_radius: CornerRadius::same(8),
+            menu_corner_radius: CornerRadius::same(concentric(
+                CONTROL_RADIUS,
+                MENU_PADDING + BORDER_WIDTH,
+            )),
             window_fill: self.popup,
-            window_stroke: Stroke::new(1.0, self.separator),
+            window_stroke: Stroke::new(f32::from(BORDER_WIDTH), self.separator),
             window_shadow: Shadow {
                 offset: [0, 8],
                 blur: 24,
@@ -172,7 +191,7 @@ impl Palette {
         spacing.item_spacing = vec2(8.0, 8.0);
         spacing.button_padding = vec2(10.0, 4.0);
         spacing.interact_size = vec2(40.0, CONTROL_HEIGHT);
-        spacing.menu_margin = Margin::same(6);
+        spacing.menu_margin = Margin::same(MENU_PADDING as i8);
         spacing.window_margin = Margin::same(12);
         spacing.icon_width = 16.0;
         spacing.icon_width_inner = 9.0;
@@ -338,64 +357,71 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
 /// like a macOS segmented control.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     const GAP: f32 = 2.0;
-    const TRACK_INSET: i8 = 2;
-    let count = options.len().max(1) as f32;
-    let segment_height = CONTROL_HEIGHT - 2.0 * TRACK_INSET as f32;
+    let inset = f32::from(SEGMENT_PADDING + BORDER_WIDTH);
+    // As tall as a button, with the selected segment the same distance from every edge.
+    let segment_height = CONTROL_HEIGHT - 2.0 * inset;
     let mut changed = false;
 
     egui::Frame::new()
         .fill(ui.visuals().widgets.inactive.weak_bg_fill)
         .stroke(ui.visuals().widgets.inactive.bg_stroke)
-        .corner_radius(CornerRadius::same(7))
-        .inner_margin(Margin::same(TRACK_INSET))
+        .corner_radius(concentric(SEGMENT_RADIUS, SEGMENT_PADDING + BORDER_WIDTH))
+        .inner_margin(Margin::same(SEGMENT_PADDING as i8))
         .show(ui, |ui| {
             // Measured inside the track, so its border and inset never widen the sidebar.
-            let width = ((ui.available_width() - GAP * (count - 1.0)) / count).floor();
+            let (row, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), segment_height),
+                egui::Sense::hover(),
+            );
+            let count = options.len().max(1) as f32;
+            let width = (row.width() - GAP * (count - 1.0)) / count;
 
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = GAP;
+            for (index, (option, label)) in options.iter().enumerate() {
+                // Edges rounded to whole pixels, so the last segment ends flush with the track.
+                let left = (row.left() + index as f32 * (width + GAP)).round();
+                let right = if index + 1 == options.len() {
+                    row.right()
+                } else {
+                    (row.left() + index as f32 * (width + GAP) + width).round()
+                };
+                let rect = egui::Rect::from_x_y_ranges(left..=right, row.y_range());
+                let response = ui.interact(rect, ui.scope_id().with(index), egui::Sense::click());
+                let selected = *value == *option;
+                let visuals = ui.visuals();
+                let fill = if selected {
+                    Some(visuals.selection.bg_fill)
+                } else if response.hovered() {
+                    Some(visuals.widgets.hovered.weak_bg_fill)
+                } else {
+                    None
+                };
+                let text_color = if selected {
+                    visuals.selection.stroke.color
+                } else {
+                    visuals.widgets.inactive.text_color()
+                };
 
-                for (option, label) in options {
-                    let selected = *value == *option;
-                    let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(width, segment_height),
-                        egui::Sense::click(),
-                    );
-                    let visuals = ui.visuals();
-                    let fill = if selected {
-                        Some(visuals.selection.bg_fill)
-                    } else if response.hovered() {
-                        Some(visuals.widgets.hovered.weak_bg_fill)
-                    } else {
-                        None
-                    };
-                    let text_color = if selected {
-                        visuals.selection.stroke.color
-                    } else {
-                        visuals.widgets.inactive.text_color()
-                    };
-
-                    if let Some(fill) = fill {
-                        ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
-                    }
-
-                    // Every label is laid out alike and centred on the segment, so selecting one
-                    // never shifts it against the others.
-                    let galley = egui::WidgetText::from(*label).into_galley(
-                        ui,
-                        Some(egui::TextWrapMode::Truncate),
-                        rect.width() - 8.0,
-                        TextStyle::Button,
-                    );
-                    let position = rect.center() - galley.size() / 2.0;
-                    ui.painter().galley(position, galley, text_color);
-
-                    if response.clicked() && !selected {
-                        *value = *option;
-                        changed = true;
-                    }
+                if let Some(fill) = fill {
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::same(SEGMENT_RADIUS), fill);
                 }
-            });
+
+                // Every label is laid out alike and centred on the segment, so selecting one
+                // never shifts it against the others.
+                let galley = egui::WidgetText::from(*label).into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Truncate),
+                    rect.width() - 8.0,
+                    TextStyle::Button,
+                );
+                let position = rect.center() - galley.size() / 2.0;
+                ui.painter().galley(position, galley, text_color);
+
+                if response.clicked() && !selected {
+                    *value = *option;
+                    changed = true;
+                }
+            }
         });
 
     changed
@@ -564,8 +590,8 @@ pub fn list_frame(ui: &Ui) -> egui::Frame {
     egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .corner_radius(6)
-        .inner_margin(4)
+        .corner_radius(concentric(CONTROL_RADIUS, LIST_PADDING + BORDER_WIDTH))
+        .inner_margin(LIST_PADDING as i8)
 }
 
 /// A property row with a whole pixel value, returning whether it changed.
