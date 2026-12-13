@@ -585,6 +585,15 @@ pub fn disclosure_chevron(ui: &mut Ui, openness: f32, response: &egui::Response)
         .line(points, Stroke::new(1.5, visuals.fg_stroke.color));
 }
 
+/// What an empty list says, as tall as the rows it would hold so the box keeps its size.
+pub fn list_placeholder(ui: &mut Ui, text: &str, row_height: f32) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(row_height);
+        ui.add_space(ui.spacing().button_padding.x - ui.spacing().item_spacing.x);
+        ui.label(RichText::new(text).color(secondary_text_color(ui)));
+    });
+}
+
 /// The inset box a list of rows sits in, like the fonts or texts in a sidebar.
 pub fn list_frame(ui: &Ui) -> egui::Frame {
     egui::Frame::new()

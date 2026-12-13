@@ -345,7 +345,9 @@ impl FontPanel {
             ui.spacing_mut().item_spacing.y = 2.0;
 
             if font_names.is_empty() {
-                theme::caption(ui, "Add a font to start.");
+                // A font row is as tall as the menus in it.
+                let row_height = LIST_ROW_HEIGHT.max(ui.spacing().interact_size.y);
+                theme::list_placeholder(ui, "Add a font to start.", row_height);
             }
 
             let fonts = project.font().map_or(&[][..], |font| font.fonts.as_slice());

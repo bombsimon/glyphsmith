@@ -1368,7 +1368,11 @@ impl DevicePreview {
             ui.spacing_mut().item_spacing.y = 2.0;
 
             if self.layers.is_empty() {
-                theme::caption(ui, "No texts. Add one to preview the font.");
+                theme::list_placeholder(
+                    ui,
+                    "No texts. Add one to preview the font.",
+                    LIST_ROW_HEIGHT,
+                );
             }
 
             for (index, layer) in self.layers.iter().enumerate() {
