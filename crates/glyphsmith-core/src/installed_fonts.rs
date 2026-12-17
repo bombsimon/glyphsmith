@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use fontdb::{Database, Family, Query, Source, Style};
+use ttf_parser::{Face, name_id};
 
 use crate::font_file::extract_face;
 use crate::sbf::FontResource;
@@ -14,7 +15,7 @@ use crate::sbf::FontResource;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledFace {
     pub family: String,
-    /// Weight and slant, such as `Bold Italic`.
+    /// Weight and slant as the font names them, such as `Bold Italic` or `ExtraLight`.
     pub style: String,
     pub post_script_name: String,
     pub path: PathBuf,
@@ -136,7 +137,8 @@ fn find_fallback_font() -> Option<FontResource> {
 
 /// Every installed face, sorted by family and then from light to heavy.
 pub fn installed_faces() -> Vec<InstalledFace> {
-    let mut faces: Vec<InstalledFace> = system_fonts()
+    let database = system_fonts();
+    let faces = database
         .faces()
         .filter_map(|face| {
             let path = match &face.source {
@@ -144,10 +146,14 @@ pub fn installed_faces() -> Vec<InstalledFace> {
                 _ => return None,
             };
             let family = face.families.first()?.0.clone();
+            let style = database
+                .with_face_data(face.id, subfamily_name)
+                .flatten()
+                .unwrap_or_else(|| style_label(face.weight.0, face.style));
 
             Some(InstalledFace {
                 family,
-                style: style_label(face.weight.0, face.style),
+                style,
                 post_script_name: face.post_script_name.clone(),
                 path,
                 index: face.index,
@@ -156,10 +162,48 @@ pub fn installed_faces() -> Vec<InstalledFace> {
             })
         })
         .collect();
+
+    sorted_without_copies(faces)
+}
+
+/// Sorts faces by family and weight, dropping copies of a face installed more than once.
+fn sorted_without_copies(mut faces: Vec<InstalledFace>) -> Vec<InstalledFace> {
     faces.sort_by_cached_key(|face| (face.family.to_lowercase(), face.weight, face.style.clone()));
     faces.dedup_by(|first, second| first.family == second.family && first.style == second.style);
 
     faces
+}
+
+/// The style the font names itself, such as `ExtraLight`, which weight classes can't tell
+/// apart: some families give ExtraLight 250 and Light 300.
+///
+/// The typographic subfamily comes first, since the plain one only says Regular, Italic, Bold
+/// or Bold Italic in families with more weights.
+/// See <https://learn.microsoft.com/en-us/typography/opentype/spec/name#name-ids>.
+fn subfamily_name(data: &[u8], index: u32) -> Option<String> {
+    let face = Face::parse(data, index).ok()?;
+
+    [name_id::TYPOGRAPHIC_SUBFAMILY, name_id::SUBFAMILY]
+        .into_iter()
+        .find_map(|wanted| english_name(&face, wanted))
+}
+
+/// A name from the font's name table, in English when the font has it in several languages.
+fn english_name(face: &Face, wanted: u16) -> Option<String> {
+    let names: Vec<_> = face
+        .names()
+        .into_iter()
+        .filter(|name| name.name_id == wanted && name.is_unicode())
+        .collect();
+    let english = names
+        .iter()
+        .find(|name| name.language() == ttf_parser::Language::English_UnitedStates);
+
+    english
+        .into_iter()
+        .chain(&names)
+        .find_map(|name| name.to_string())
+        .filter(|name| !name.trim().is_empty())
 }
 
 /// Every installed family, sorted by name, with its faces from light to heavy.
@@ -241,6 +285,29 @@ mod tests {
         assert_eq!(families[0].faces.len(), 4);
         assert_eq!(families[0].regular_face().style, "Light");
         assert_eq!(families[1].regular_face().style, "Bold Italic");
+    }
+
+    #[test]
+    fn keeps_faces_in_one_weight_band_apart_by_their_own_style_names() {
+        let mut extra_light = face("Oswald", 250, Style::Normal);
+        extra_light.style = "ExtraLight".to_owned();
+        let light = face("Oswald", 300, Style::Normal);
+        let copy_of_light = light.clone();
+
+        let faces = sorted_without_copies(vec![light, extra_light, copy_of_light]);
+        let styles: Vec<_> = faces.iter().map(|face| face.style.as_str()).collect();
+
+        assert_eq!(styles, ["ExtraLight", "Light"]);
+    }
+
+    #[test]
+    fn reads_the_style_a_font_names_itself() {
+        let font_folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/fonts");
+        let solid = fs::read(font_folder.join("FontAwesome7Free-Solid-900.otf")).unwrap();
+        let regular = fs::read(font_folder.join("ComicRelief-Regular.ttf")).unwrap();
+
+        assert_eq!(subfamily_name(&solid, 0).as_deref(), Some("Solid"));
+        assert_eq!(subfamily_name(&regular, 0).as_deref(), Some("Regular"));
     }
 
     #[test]
