@@ -354,6 +354,8 @@ pub struct DevicePreview {
     zoom: f32,
     /// Follows the available space instead of a zoom picked by the user.
     fit_to_view: bool,
+    /// Where the canvas should be scrolled to next, after zooming around the pointer or panning.
+    pending_scroll: Option<Vec2>,
     pub error: Option<String>,
     /// Something that doesn't stop the preview, like a background image that has gone missing.
     pub warning: Option<String>,
@@ -364,6 +366,17 @@ struct ArtLayout {
     texture: Option<TextureHandle>,
     size: Vec2,
     screen_offset: Vec2,
+}
+
+/// The scroll offset that keeps the canvas point at `anchor` there after the device art grows
+/// by `factor`, with the art centred in the viewport when it's the smaller one.
+fn scroll_keeping_point(art_rect: Rect, viewport: Rect, anchor: Pos2, factor: f32) -> Vec2 {
+    let art_size = art_rect.size() * factor;
+    let content_size = art_size.max(viewport.size());
+    let art_origin = (content_size - art_size) / 2.0;
+    let anchor_in_content = art_origin + (anchor - art_rect.min) * factor;
+
+    anchor_in_content - (anchor - viewport.min)
 }
 
 /// The largest zoom that shows the whole device in `available`, up to real size.
@@ -401,6 +414,7 @@ impl DevicePreview {
             reveal_selected_device: false,
             zoom: 1.0,
             fit_to_view: true,
+            pending_scroll: None,
             error: None,
             warning: None,
         }
@@ -1103,6 +1117,7 @@ impl DevicePreview {
             .device_art
             .layout(ui, device, self.canvas.remove_device_white);
         let art_size = art_size * self.zoom;
+        let viewport = ui.clip_rect();
         // The whole canvas takes clicks, so clicking beside the device deselects text.
         let (response, painter) =
             ui.allocate_painter(art_size.max(ui.available_size()), Sense::click_and_drag());
@@ -1140,6 +1155,8 @@ impl DevicePreview {
         }
 
         self.handle_dragging(&response, &mapping, fonts);
+        self.pan(&response, viewport);
+        self.zoom_with_scroll(ui, &response, art_rect, viewport);
         self.nudge_selected(ui);
         self.paint_selection(&painter, &mapping, fonts, theme::accent_color(ui));
         Self::paint_guides(&painter, &mapping, &self.guides);
@@ -1238,6 +1255,57 @@ impl DevicePreview {
             self.dragged_layer = None;
             self.guides.clear();
         }
+    }
+
+    /// Scrolls the canvas along with a drag that began beside every text, since scrolling zooms.
+    fn pan(&mut self, response: &egui::Response, viewport: Rect) {
+        if self.dragged_layer.is_some() || !response.dragged() {
+            return;
+        }
+
+        let offset = viewport.min - response.rect.min;
+        self.pending_scroll = Some(offset - response.drag_delta());
+        response.ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
+
+    /// Zooms when scrolling or pinching over the canvas, around the middle of the view rather
+    /// than the pointer, so the device never drifts aside and jumps back as it's centred.
+    fn zoom_with_scroll(
+        &mut self,
+        ui: &Ui,
+        response: &egui::Response,
+        art_rect: Rect,
+        viewport: Rect,
+    ) {
+        if !response.hovered() {
+            return;
+        }
+
+        // As fast as egui zooms with the command key held, which also lands in the pinch delta.
+        let speed = ui
+            .ctx()
+            .options(|options| options.input_options.scroll_zoom_speed);
+        let (scrolled, pinched) = ui.input(|input| (input.smooth_scroll_delta, input.zoom_delta()));
+        let factor = pinched * (speed * (scrolled.x + scrolled.y)).exp();
+        let old_zoom = self.zoom;
+        self.set_zoom(old_zoom * factor);
+
+        if self.zoom == old_zoom {
+            return;
+        }
+
+        self.pending_scroll = Some(scroll_keeping_point(
+            art_rect,
+            viewport,
+            viewport.center(),
+            self.zoom / old_zoom,
+        ));
+        ui.ctx().request_repaint();
+    }
+
+    /// Where the canvas should be scrolled to next, taken once.
+    pub fn take_pending_scroll(&mut self) -> Option<Vec2> {
+        self.pending_scroll.take()
     }
 
     /// Moves the selected text a pixel with the arrow keys, or ten holding Shift, unless a
@@ -1627,6 +1695,32 @@ mod tests {
         output.textures_delta.clear();
 
         assert_eq!(moved, (2, -10));
+    }
+
+    #[test]
+    fn zooming_keeps_the_middle_of_the_view_in_place() {
+        let viewport = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 200.0));
+        let art = Rect::from_min_size(pos2(50.0, 50.0), vec2(100.0, 100.0));
+
+        // Still smaller than the viewport, it stays centred with nothing to scroll.
+        assert_eq!(
+            scroll_keeping_point(art, viewport, viewport.center(), 1.5),
+            Vec2::ZERO
+        );
+
+        // Grown past the viewport, the art's middle lands 200 in and is scrolled back to the
+        // view's middle, so growing through the viewport's size never jumps.
+        assert_eq!(
+            scroll_keeping_point(art, viewport, viewport.center(), 4.0),
+            vec2(100.0, 100.0)
+        );
+
+        // Panned aside first, the part in the middle of the view stays there.
+        let panned = art.translate(vec2(-30.0, 0.0));
+        assert_eq!(
+            scroll_keeping_point(panned, viewport, viewport.center(), 4.0),
+            vec2(220.0, 100.0)
+        );
     }
 
     fn sample_font() -> BitmapFont {

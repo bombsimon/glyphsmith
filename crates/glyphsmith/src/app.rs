@@ -1142,19 +1142,26 @@ impl eframe::App for StudioApp {
             .show(ui, |ui| {
                 let available = ui.available_size() - Vec2::splat(2.0 * CANVAS_PADDING);
                 self.preview.fit_zoom(ui, available);
-                ScrollArea::both()
+                // Scrolling zooms instead, and dragging beside the texts pans.
+                let mut canvas_area = ScrollArea::both()
                     .id_salt("preview")
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let edited_id = self.edited_font_id();
-                        let fonts = LayerFonts {
-                            edited: self.built.as_ref(),
-                            by_id: &self.face_fonts,
-                            ids: &self.face_ids,
-                            edited_id: edited_id.as_deref(),
-                        };
-                        self.preview.canvas(ui, &fonts);
-                    });
+                    .scroll_source(egui::scroll_area::ScrollSource::SCROLL_BAR);
+
+                if let Some(offset) = self.preview.take_pending_scroll() {
+                    canvas_area = canvas_area.scroll_offset(offset);
+                }
+
+                canvas_area.show(ui, |ui| {
+                    let edited_id = self.edited_font_id();
+                    let fonts = LayerFonts {
+                        edited: self.built.as_ref(),
+                        by_id: &self.face_fonts,
+                        ids: &self.face_ids,
+                        edited_id: edited_id.as_deref(),
+                    };
+                    self.preview.canvas(ui, &fonts);
+                });
             });
 
         // Picking something shows its settings, like selecting a layer in a design app.

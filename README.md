@@ -202,7 +202,8 @@ glyphsmith face.toml          # open a project
   to the screen's centre and to the edges and centres of other texts, with a
   guide showing what they line up with. Hold ⌘ (Ctrl elsewhere) to place
   freely. The arrow keys move the selected text a pixel, or ten with Shift.
-  Clicking a text edits the font it's drawn in.
+  Clicking a text edits the font it's drawn in. Scroll or pinch to zoom,
+  keeping the middle of the view in place, and drag beside the texts to pan.
 - **Inspector** (right), about the font being edited:
   - **Font**: how it looks. A dot marks a setting the font sets itself, and
     hovering a setting's name says where an inherited one comes from.
