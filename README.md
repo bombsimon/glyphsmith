@@ -217,8 +217,8 @@ glyphsmith face.toml          # open a project
 - **Project Settings**: what every font shares, in three panes. General has
   the format and output folder, Screen Presets the presets fonts pick, and
   Defaults the settings under every font, with the same controls as a font.
-- **File** menu: New, Open, Save, Save As, Project Settings…, Import snowb
-  Projects…, Export, and Export as snowb Projects….
+- **File** menu: New, Open, Open Recent, Save, Save As, Project Settings…,
+  Import snowb Projects…, Export, and Export as snowb Projects….
 - **Edit** menu: Undo and Redo for every change to the project, a drag or a
   typed text at a time. While typing in a field, they undo the typing instead.
 - **View** menu: zoom, and an Appearance choice of System, Light or Dark.

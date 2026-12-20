@@ -2,12 +2,16 @@
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ThemePreference, Ui};
 
+use crate::recent_projects::MAX_RECENT;
 use crate::theme::{self, Icon};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     New,
     Open,
+    /// Opens the recent project at this place in the list.
+    OpenRecent(usize),
+    ClearRecent,
     Save,
     SaveAs,
     /// Makes a project from snowb `.sbf` files.
@@ -55,6 +59,8 @@ impl Command {
     fn all() -> impl Iterator<Item = Self> {
         Self::FILE
             .into_iter()
+            .chain((0..MAX_RECENT).map(Self::OpenRecent))
+            .chain([Self::ClearRecent])
             .chain(Self::EDIT)
             .chain(Self::VIEW)
             .chain(Self::APPEARANCES)
@@ -65,6 +71,8 @@ impl Command {
         match self {
             Self::New => "New",
             Self::Open => "Open…",
+            Self::OpenRecent(_) => "Open Recent",
+            Self::ClearRecent => "Clear Menu",
             Self::Save => "Save",
             Self::SaveAs => "Save As…",
             Self::ImportSnowb => "Import snowb Projects…",
@@ -101,7 +109,9 @@ impl Command {
             Self::ActualSize => (command, Key::Num0),
             Self::ZoomToFit => (command, Key::Num9),
             Self::Quit => (command, Key::Q),
-            Self::ImportSnowb
+            Self::OpenRecent(_)
+            | Self::ClearRecent
+            | Self::ImportSnowb
             | Self::ProjectSettings
             | Self::ExportSnowb
             | Self::Appearance(_)
@@ -236,6 +246,15 @@ impl Menu {
         let _ = state;
     }
 
+    /// Lists the recent projects in the menu bar.
+    pub fn show_recent(&self, labels: &[String]) {
+        #[cfg(target_os = "macos")]
+        self.native.show_recent(labels);
+
+        #[cfg(not(target_os = "macos"))]
+        let _ = labels;
+    }
+
     /// Marks the chosen appearance in the menu bar.
     pub fn show_appearance(&self, appearance: ThemePreference) {
         #[cfg(target_os = "macos")]
@@ -250,6 +269,7 @@ impl Menu {
         ui: &mut Ui,
         appearance: ThemePreference,
         undo_state: UndoState,
+        recent: &[String],
     ) -> Option<Command> {
         if cfg!(target_os = "macos") {
             return None;
@@ -261,6 +281,12 @@ impl Menu {
             for command in Command::FILE {
                 if Self::menu_item(ui, command) {
                     chosen = Some(command);
+                }
+
+                if command == Command::Open {
+                    ui.add_enabled_ui(!recent.is_empty(), |ui| {
+                        chosen = chosen.or(Self::recent_menu(ui, recent));
+                    });
                 }
             }
 
@@ -302,6 +328,26 @@ impl Menu {
                     }
                 }
             });
+        });
+
+        chosen
+    }
+
+    fn recent_menu(ui: &mut Ui, recent: &[String]) -> Option<Command> {
+        let mut chosen = None;
+
+        theme::submenu_button(ui, "Open Recent", |ui| {
+            for (index, label) in recent.iter().enumerate() {
+                if ui.button(label).clicked() {
+                    chosen = Some(Command::OpenRecent(index));
+                }
+            }
+
+            ui.separator();
+
+            if Self::menu_item(ui, Command::ClearRecent) {
+                chosen = Some(Command::ClearRecent);
+            }
         });
 
         chosen
@@ -361,6 +407,7 @@ mod native {
         appearance_items: Vec<(Command, CheckMenuItem)>,
         edit_items: [(Command, MenuItem); 2],
         shown_undo_state: UndoState,
+        recent: Submenu,
         commands: Receiver<Command>,
     }
 
@@ -382,7 +429,8 @@ mod native {
 
                 (command, item)
             });
-            let menu = Self::build(&appearance_items, &edit_items)
+            let recent = Submenu::new("Open Recent", false);
+            let menu = Self::build(&appearance_items, &edit_items, &recent)
                 .expect("the menu bar is built from fixed items");
             menu.init_for_nsapp();
 
@@ -401,6 +449,7 @@ mod native {
                 appearance_items,
                 edit_items,
                 shown_undo_state,
+                recent,
                 commands,
             }
         }
@@ -426,6 +475,32 @@ mod native {
             }
 
             self.shown_undo_state = state;
+        }
+
+        pub fn show_recent(&self, labels: &[String]) {
+            while self.recent.remove_at(0).is_some() {}
+
+            self.recent.set_enabled(!labels.is_empty());
+
+            let projects = labels.iter().enumerate().map(|(index, label)| {
+                // A single & would mark the next letter as a keyboard mnemonic.
+                let label = label.replace('&', "&&");
+
+                MenuItem::with_id(Command::OpenRecent(index).id(), label, true, None)
+            });
+
+            for project in projects {
+                self.add_recent(&project);
+            }
+
+            self.add_recent(&PredefinedMenuItem::separator());
+            self.add_recent(&Self::item(Command::ClearRecent));
+        }
+
+        fn add_recent(&self, item: &dyn muda::IsMenuItem) {
+            self.recent
+                .append(item)
+                .expect("a submenu takes any menu item");
         }
 
         fn item(command: Command) -> MenuItem {
@@ -469,6 +544,7 @@ mod native {
         fn build(
             appearance_items: &[(Command, CheckMenuItem)],
             edit_items: &[(Command, MenuItem); 2],
+            recent: &Submenu,
         ) -> muda::Result<muda::Menu> {
             let app = Submenu::with_items(
                 "Glyphsmith",
@@ -501,6 +577,7 @@ mod native {
                 &[
                     &Self::item(Command::New),
                     &Self::item(Command::Open),
+                    recent,
                     &PredefinedMenuItem::separator(),
                     &PredefinedMenuItem::close_window(None),
                     &Self::item(Command::Save),

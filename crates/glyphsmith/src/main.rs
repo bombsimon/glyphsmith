@@ -12,6 +12,7 @@ mod history;
 mod menu;
 mod preview;
 mod project_panel;
+mod recent_projects;
 mod screen_menu;
 mod screenshot;
 mod snap;
@@ -58,6 +59,7 @@ fn main() -> eframe::Result {
                 stored(storage, app::DEVICE_SOURCE_KEY),
                 stored(storage, app::CANVAS_KEY),
                 stored(storage, app::APPEARANCE_KEY),
+                stored(storage, app::RECENT_PROJECTS_KEY),
             )))
         }),
     )

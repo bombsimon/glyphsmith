@@ -29,6 +29,7 @@ use crate::glyph_panel::GlyphPanel;
 use crate::menu::{Command, Menu, UndoState, pass_to_text_field};
 use crate::preview::{CanvasSettings, DevicePreview, LayerFonts};
 use crate::project_panel::{ProjectSettings, SettingsChange, SettingsPane};
+use crate::recent_projects::RecentProjects;
 use crate::screen_menu::ScreenChoice;
 use crate::screenshot::Screenshot;
 use crate::theme;
@@ -210,6 +211,7 @@ pub struct StudioApp {
     /// A picture of the studio to save before quitting, asked for in the environment.
     screenshot: Option<Screenshot>,
     appearance: ThemePreference,
+    recent_projects: RecentProjects,
 }
 
 impl StudioApp {
@@ -219,6 +221,7 @@ impl StudioApp {
         device_source: DeviceSource,
         canvas: CanvasSettings,
         appearance: ThemePreference,
+        recent_projects: RecentProjects,
     ) -> Self {
         theme::install(context);
         context.set_theme(appearance);
@@ -250,8 +253,10 @@ impl StudioApp {
             project_settings: ProjectSettings::default(),
             screenshot: None,
             appearance,
+            recent_projects,
         };
         app.menu.show_appearance(appearance);
+        app.menu.show_recent(&app.recent_projects.labels());
 
         match project_path {
             Some(path) => app.open_path(&path),
@@ -315,7 +320,10 @@ impl StudioApp {
 
     fn open_path(&mut self, path: &Path) {
         match Document::open(path, self.preview.catalog()) {
-            Ok(document) => self.show_document(document, &format!("Opened {}", path.display())),
+            Ok(document) => {
+                self.show_document(document, &format!("Opened {}", path.display()));
+                self.remember_project(path);
+            }
             Err(error) => {
                 self.status = Some(Status::Error(format!(
                     "Could not open {}: {error:#}",
@@ -323,6 +331,34 @@ impl StudioApp {
                 )));
             }
         }
+    }
+
+    fn remember_project(&mut self, path: &Path) {
+        self.recent_projects.add(path);
+        self.menu.show_recent(&self.recent_projects.labels());
+    }
+
+    /// Opens a project from the recent ones, which forget it when its file is gone.
+    fn open_recent(&mut self, index: usize) {
+        let Some(path) = self.recent_projects.get(index).map(Path::to_path_buf) else {
+            return;
+        };
+
+        if !path.exists() {
+            self.recent_projects.remove(&path);
+            self.menu.show_recent(&self.recent_projects.labels());
+            self.status = Some(Status::Error(format!(
+                "{} has been moved or deleted",
+                path.display()
+            )));
+        } else if self.may_discard_changes() {
+            self.open_path(&path);
+        }
+    }
+
+    fn clear_recent(&mut self) {
+        self.recent_projects.clear();
+        self.menu.show_recent(&self.recent_projects.labels());
     }
 
     /// Edits `document`, on the watch it was last previewed on, or else the one its first font
@@ -406,7 +442,11 @@ impl StudioApp {
 
     fn save_to(&mut self, path: &Path) {
         self.status = Some(match self.document.save_as(path) {
-            Ok(()) => Status::Info(format!("Saved {}", path.display())),
+            Ok(()) => {
+                self.remember_project(path);
+
+                Status::Info(format!("Saved {}", path.display()))
+            }
             Err(error) => Status::Error(format!("Could not save: {error:#}")),
         });
     }
@@ -681,6 +721,8 @@ impl StudioApp {
         match command {
             Command::New => self.new_document(),
             Command::Open => self.open(),
+            Command::OpenRecent(index) => self.open_recent(index),
+            Command::ClearRecent => self.clear_recent(),
             Command::Save => self.save(),
             Command::SaveAs => self.save_as(),
             Command::ImportSnowb => self.import_snowb(),
@@ -816,6 +858,7 @@ impl StudioApp {
         );
         let export_label = "Export";
         let undo_state = self.undo_state();
+        let recent = self.recent_projects.labels();
         // A new project can be saved before anything in it changes.
         let can_save = self.document.has_unsaved_changes || self.document.path.is_none();
         // Both sides change the preview, one after the other.
@@ -826,7 +869,7 @@ impl StudioApp {
         let (menu_command, export_clicked) = egui::Sides::new().show(
             ui,
             |ui| {
-                let command = Menu::toolbar_button(ui, appearance, undo_state);
+                let command = Menu::toolbar_button(ui, appearance, undo_state, &recent);
                 let button = Menu::document_buttons(ui, can_save, undo_state);
                 ui.add_space(8.0);
                 preview.borrow_mut().device_picker(ui);
@@ -1149,6 +1192,7 @@ fn set_export_status(fonts: &[SetFontExport]) -> Status {
 pub const DEVICE_SOURCE_KEY: &str = "device_source";
 pub const CANVAS_KEY: &str = "canvas";
 pub const APPEARANCE_KEY: &str = "appearance";
+pub const RECENT_PROJECTS_KEY: &str = "recent_projects";
 
 impl eframe::App for StudioApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1160,6 +1204,7 @@ impl eframe::App for StudioApp {
         eframe::set_value(storage, DEVICE_SOURCE_KEY, self.preview.source());
         eframe::set_value(storage, CANVAS_KEY, self.preview.canvas_settings());
         eframe::set_value(storage, APPEARANCE_KEY, &self.appearance);
+        eframe::set_value(storage, RECENT_PROJECTS_KEY, &self.recent_projects);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
