@@ -8,6 +8,7 @@ mod font_names;
 mod font_panel;
 mod font_picker;
 mod glyph_panel;
+mod history;
 mod menu;
 mod preview;
 mod project_panel;

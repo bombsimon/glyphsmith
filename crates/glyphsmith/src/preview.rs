@@ -574,6 +574,15 @@ impl DevicePreview {
         self.loaded_face_texts = self.face_texts();
     }
 
+    /// Shows the texts after undoing or redoing, keeping the selection when none came or went.
+    pub fn reload_face_texts(&mut self, texts: &[FaceText]) {
+        let selected = self
+            .selected_layer
+            .filter(|_| self.layers.len() == texts.len());
+        self.load_face_texts(texts);
+        self.selected_layer = selected;
+    }
+
     /// The texts as a project holding several fonts saves them, when they changed since they
     /// were loaded or last taken.
     pub fn take_face_texts(&mut self) -> Option<Vec<FaceText>> {
@@ -1790,6 +1799,21 @@ mod tests {
         assert!(moved[1].x > 0.5);
         assert_eq!(moved[1].color.as_deref(), Some("#ff8000"));
         assert_eq!(preview.take_face_texts(), None);
+    }
+
+    #[test]
+    fn keeps_the_selection_when_undoing_changes_a_text() {
+        let mut preview =
+            DevicePreview::new(DeviceSource::GenericScreens, CanvasSettings::default());
+        let texts = [face_text("10:42", None), face_text("TUE", None)];
+        preview.load_face_texts(&texts);
+        preview.selected_layer = Some(1);
+
+        preview.reload_face_texts(&texts);
+        assert_eq!(preview.selected_layer(), Some(1));
+
+        preview.reload_face_texts(&texts[..1]);
+        assert_eq!(preview.selected_layer(), None);
     }
 
     #[test]

@@ -131,6 +131,12 @@ comes from. The studio edits those settings directly:
   and the file stays as it was.
 - A font is turned into an `sbf::Project` only to render, build and export.
 
+Undo keeps the whole file as it was before each change, up to 200 of them. A
+change becomes a step once the pointer, arrow key or text field it's made with
+is let go, so a drag is one step. Steps made before saving in another folder
+get their paths moved along. The first save of an import starts over, since
+its temporary folder goes away.
+
 The inspector is about the font being edited: how it looks in its Font tab,
 and where it's built for and written to in its Export tab. What every font
 shares, the format, output folder, screen presets and `[defaults]`, is in a

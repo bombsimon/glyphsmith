@@ -188,8 +188,8 @@ glyphsmith                    # start a new project
 glyphsmith face.toml          # open a project
 ```
 
-- **Toolbar**: pick the watch to preview on, zoom, **Project Settings**, and
-  **Export**, which builds every font like `gsmith build`.
+- **Toolbar**: **Save**, undo and redo, pick the watch to preview on, zoom,
+  **Project Settings**, and **Export**, which builds every font like `gsmith build`.
 - **Font tabs**: one per font. Right-click a tab to rename, duplicate, add a
   variant extending it, copy another font's settings or remove it, or
   double-click it to rename. **+** adds a font with the sources and screens
@@ -219,6 +219,8 @@ glyphsmith face.toml          # open a project
   Defaults the settings under every font, with the same controls as a font.
 - **File** menu: New, Open, Save, Save As, Project Settings…, Import snowb
   Projects…, Export, and Export as snowb Projects….
+- **Edit** menu: Undo and Redo for every change to the project, a drag or a
+  typed text at a time. While typing in a field, they undo the typing instead.
 - **View** menu: zoom, and an Appearance choice of System, Light or Dark.
 
 An edit only writes the setting it changed, into the font's own table, so

@@ -1,8 +1,8 @@
-//! The app's commands, offered in the native menu bar on macOS and in a File menu elsewhere.
+//! The app's commands, offered in the native menu bar on macOS and in toolbar menus elsewhere.
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ThemePreference, Ui};
 
-use crate::theme;
+use crate::theme::{self, Icon};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
@@ -17,6 +17,8 @@ pub enum Command {
     ProjectSettings,
     /// Writes each font as a snowb `.sbf`.
     ExportSnowb,
+    Undo,
+    Redo,
     ZoomIn,
     ZoomOut,
     ActualSize,
@@ -37,6 +39,7 @@ impl Command {
         Self::Export,
         Self::ExportSnowb,
     ];
+    const EDIT: [Self; 2] = [Self::Undo, Self::Redo];
     const VIEW: [Self; 4] = [
         Self::ZoomIn,
         Self::ZoomOut,
@@ -52,6 +55,7 @@ impl Command {
     fn all() -> impl Iterator<Item = Self> {
         Self::FILE
             .into_iter()
+            .chain(Self::EDIT)
             .chain(Self::VIEW)
             .chain(Self::APPEARANCES)
             .chain([Self::InstallCommandLineTool, Self::Quit])
@@ -67,6 +71,8 @@ impl Command {
             Self::Export => "Export",
             Self::ProjectSettings => "Project Settings…",
             Self::ExportSnowb => "Export as snowb Projects…",
+            Self::Undo => "Undo",
+            Self::Redo => "Redo",
             Self::ZoomIn => "Zoom In",
             Self::ZoomOut => "Zoom Out",
             Self::ActualSize => "Actual Size",
@@ -88,6 +94,8 @@ impl Command {
             Self::Save => (command, Key::S),
             Self::SaveAs => (command | Modifiers::SHIFT, Key::S),
             Self::Export => (command, Key::E),
+            Self::Undo => (command, Key::Z),
+            Self::Redo => (command | Modifiers::SHIFT, Key::Z),
             Self::ZoomIn => (command, Key::Equals),
             Self::ZoomOut => (command, Key::Minus),
             Self::ActualSize => (command, Key::Num0),
@@ -105,6 +113,14 @@ impl Command {
         Some(KeyboardShortcut::new(modifiers, key))
     }
 
+    /// The command with its shortcut, for the tooltip of a button running it.
+    fn hint(self, context: &egui::Context) -> String {
+        match self.shortcut() {
+            Some(shortcut) => format!("{} ({})", self.label(), context.format_shortcut(&shortcut)),
+            None => self.label().to_owned(),
+        }
+    }
+
     fn id(self) -> String {
         format!("{self:?}")
     }
@@ -112,6 +128,43 @@ impl Command {
     fn from_id(id: &str) -> Option<Self> {
         Self::all().find(|command| command.id() == id)
     }
+}
+
+/// Which of undo and redo have something to do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UndoState {
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+impl UndoState {
+    fn allows(self, command: Command) -> bool {
+        match command {
+            Command::Undo => self.can_undo,
+            Command::Redo => self.can_redo,
+            _ => true,
+        }
+    }
+}
+
+/// Hands an undo or redo to the text field being typed in, which the macOS menu bar takes the
+/// shortcut from. Returns whether there was one.
+pub fn pass_to_text_field(context: &egui::Context, command: Command) -> bool {
+    let Some(shortcut) = command.shortcut().filter(|_| context.text_edit_focused()) else {
+        return false;
+    };
+
+    context.input_mut(|input| {
+        input.events.push(egui::Event::Key {
+            key: shortcut.logical_key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: shortcut.modifiers,
+        });
+    });
+
+    true
 }
 
 /// Where commands come from: menu choices and, where egui sees them, keyboard shortcuts.
@@ -142,15 +195,45 @@ impl Menu {
         }
 
         #[cfg(not(target_os = "macos"))]
-        ui.input_mut(|input| {
-            Command::all()
-                .filter(|command| {
-                    command
-                        .shortcut()
-                        .is_some_and(|shortcut| input.consume_shortcut(&shortcut))
-                })
-                .collect()
-        })
+        {
+            let typing = ui.ctx().text_edit_focused();
+
+            ui.input_mut(|input| Self::take_shortcuts(input, typing))
+        }
+    }
+
+    /// Commands whose shortcuts were pressed. While `typing`, undo and redo are left for the
+    /// text field.
+    #[cfg(any(test, not(target_os = "macos")))]
+    fn take_shortcuts(input: &mut egui::InputState, typing: bool) -> Vec<Command> {
+        let mut commands: Vec<(Command, KeyboardShortcut)> = Command::all()
+            .filter(|command| !(typing && Command::EDIT.contains(command)))
+            .filter_map(|command| Some((command, command.shortcut()?)))
+            .collect();
+
+        if !typing {
+            // What Windows apps redo with.
+            let redo = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
+            commands.push((Command::Redo, redo));
+        }
+
+        // A shortcut without Shift also matches when Shift is held, so those with it go first.
+        commands.sort_by_key(|(_, shortcut)| !shortcut.modifiers.shift);
+
+        commands
+            .into_iter()
+            .filter(|(_, shortcut)| input.consume_shortcut(shortcut))
+            .map(|(command, _)| command)
+            .collect()
+    }
+
+    /// Greys out undo and redo in the menu bar when there is nothing to do.
+    pub fn show_undo_state(&mut self, state: UndoState) {
+        #[cfg(target_os = "macos")]
+        self.native.show_undo_state(state);
+
+        #[cfg(not(target_os = "macos"))]
+        let _ = state;
     }
 
     /// Marks the chosen appearance in the menu bar.
@@ -162,8 +245,12 @@ impl Menu {
         let _ = appearance;
     }
 
-    /// A File menu in the toolbar, for platforms without a menu bar of their own.
-    pub fn toolbar_button(ui: &mut Ui, appearance: ThemePreference) -> Option<Command> {
+    /// Menus in the toolbar, for platforms without a menu bar of their own.
+    pub fn toolbar_button(
+        ui: &mut Ui,
+        appearance: ThemePreference,
+        undo_state: UndoState,
+    ) -> Option<Command> {
         if cfg!(target_os = "macos") {
             return None;
         }
@@ -189,6 +276,15 @@ impl Menu {
                 chosen = Some(Command::Quit);
             }
         });
+        theme::menu_button(ui, "Edit", |ui| {
+            for command in Command::EDIT {
+                ui.add_enabled_ui(undo_state.allows(command), |ui| {
+                    if Self::menu_item(ui, command) {
+                        chosen = Some(command);
+                    }
+                });
+            }
+        });
         theme::menu_button(ui, "View", |ui| {
             for command in Command::VIEW {
                 if Self::menu_item(ui, command) {
@@ -207,6 +303,32 @@ impl Menu {
                 }
             });
         });
+
+        chosen
+    }
+
+    /// Save, undo and redo as buttons, greyed out when there is nothing for them to do.
+    pub fn document_buttons(ui: &mut Ui, can_save: bool, undo_state: UndoState) -> Option<Command> {
+        let mut chosen = None;
+
+        for (command, icon, enabled) in [
+            (Command::Save, Icon::Save, can_save),
+            (Command::Undo, Icon::Undo, undo_state.can_undo),
+            (Command::Redo, Icon::Redo, undo_state.can_redo),
+        ] {
+            let hint = command.hint(ui.ctx());
+            let button = ui
+                .add_enabled_ui(enabled, |ui| {
+                    theme::painted_button(ui, icon, command.label())
+                })
+                .inner
+                .on_hover_text(&hint)
+                .on_disabled_hover_text(&hint);
+
+            if button.clicked() {
+                chosen = Some(command);
+            }
+        }
 
         chosen
     }
@@ -231,12 +353,14 @@ mod native {
     use muda::accelerator::{Accelerator, Code, Modifiers};
     use muda::{AboutMetadata, CheckMenuItem, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
-    use super::Command;
+    use super::{Command, UndoState};
 
     pub struct NativeMenu {
         /// The menu bar only lives as long as this does.
         _menu: muda::Menu,
         appearance_items: Vec<(Command, CheckMenuItem)>,
+        edit_items: [(Command, MenuItem); 2],
+        shown_undo_state: UndoState,
         commands: Receiver<Command>,
     }
 
@@ -251,8 +375,15 @@ mod native {
                     (command, item)
                 })
                 .collect();
-            let menu =
-                Self::build(&appearance_items).expect("the menu bar is built from fixed items");
+            let shown_undo_state = UndoState::default();
+            let edit_items = Command::EDIT.map(|command| {
+                let item = Self::item(command);
+                item.set_enabled(shown_undo_state.allows(command));
+
+                (command, item)
+            });
+            let menu = Self::build(&appearance_items, &edit_items)
+                .expect("the menu bar is built from fixed items");
             menu.init_for_nsapp();
 
             let (sender, commands) = channel();
@@ -268,6 +399,8 @@ mod native {
             Self {
                 _menu: menu,
                 appearance_items,
+                edit_items,
+                shown_undo_state,
                 commands,
             }
         }
@@ -281,6 +414,18 @@ mod native {
             for (command, item) in &self.appearance_items {
                 item.set_checked(*command == Command::Appearance(appearance));
             }
+        }
+
+        pub fn show_undo_state(&mut self, state: UndoState) {
+            if state == self.shown_undo_state {
+                return;
+            }
+
+            for (command, item) in &self.edit_items {
+                item.set_enabled(state.allows(*command));
+            }
+
+            self.shown_undo_state = state;
         }
 
         fn item(command: Command) -> MenuItem {
@@ -310,6 +455,7 @@ mod native {
                 Key::S => Code::KeyS,
                 Key::E => Code::KeyE,
                 Key::Q => Code::KeyQ,
+                Key::Z => Code::KeyZ,
                 Key::Equals => Code::Equal,
                 Key::Minus => Code::Minus,
                 Key::Num0 => Code::Digit0,
@@ -320,7 +466,10 @@ mod native {
             Accelerator::new(modifiers, code)
         }
 
-        fn build(appearance_items: &[(Command, CheckMenuItem)]) -> muda::Result<muda::Menu> {
+        fn build(
+            appearance_items: &[(Command, CheckMenuItem)],
+            edit_items: &[(Command, MenuItem); 2],
+        ) -> muda::Result<muda::Menu> {
             let app = Submenu::with_items(
                 "Glyphsmith",
                 true,
@@ -364,6 +513,8 @@ mod native {
                     &Self::item(Command::ExportSnowb),
                 ],
             )?;
+            let [(_, undo), (_, redo)] = edit_items;
+            let edit = Submenu::with_items("Edit", true, &[undo, redo])?;
             let appearance_entries: Vec<&dyn muda::IsMenuItem> = appearance_items
                 .iter()
                 .map(|(_, item)| item as &dyn muda::IsMenuItem)
@@ -395,7 +546,7 @@ mod native {
             )?;
             window.set_as_windows_menu_for_nsapp();
 
-            muda::Menu::with_items(&[&app, &file, &view, &window])
+            muda::Menu::with_items(&[&app, &file, &edit, &view, &window])
         }
     }
 }
@@ -421,6 +572,79 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn pressed(modifiers: Modifiers, key: Key) -> egui::InputState {
+        let mut input = egui::InputState::default();
+        input.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        });
+
+        input
+    }
+
+    #[test]
+    fn tells_shortcuts_with_shift_from_those_without() {
+        let command = Modifiers::COMMAND;
+        let shifted = command | Modifiers::SHIFT;
+
+        for (modifiers, key, expected) in [
+            (command, Key::Z, Command::Undo),
+            (shifted, Key::Z, Command::Redo),
+            (command, Key::Y, Command::Redo),
+            (command, Key::S, Command::Save),
+            (shifted, Key::S, Command::SaveAs),
+        ] {
+            let taken = Menu::take_shortcuts(&mut pressed(modifiers, key), false);
+            assert_eq!(taken, [expected]);
+        }
+
+        let mut typed = pressed(command, Key::Z);
+        assert!(Menu::take_shortcuts(&mut typed, true).is_empty());
+        assert_eq!(typed.events.len(), 1, "the text field still gets it");
+    }
+
+    #[test]
+    fn passes_undo_to_the_text_field_being_typed_in() {
+        let context = egui::Context::default();
+        let mut text = "before".to_owned();
+        let mut frame = |time: f64, command: Option<Command>, change: &str| {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut passed = false;
+            let mut output = context.run_ui(input, |ui| {
+                if let Some(command) = command {
+                    passed = pass_to_text_field(ui.ctx(), command);
+                }
+
+                if !change.is_empty() {
+                    text = change.to_owned();
+                }
+
+                ui.text_edit_singleline(&mut text).request_focus();
+            });
+
+            output.textures_delta.clear();
+
+            (passed, text.clone())
+        };
+
+        assert!(
+            !frame(0.0, Some(Command::Undo), "").0,
+            "nothing is typed in"
+        );
+        frame(1.0, None, "");
+        frame(3.0, None, "after");
+        frame(6.0, None, "");
+
+        assert_eq!(frame(7.0, Some(Command::Undo), ""), (true, "before".into()));
+        assert_eq!(frame(8.0, Some(Command::Redo), ""), (true, "after".into()));
     }
 
     #[test]

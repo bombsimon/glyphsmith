@@ -39,6 +39,11 @@ impl GlyphPanel {
         }
     }
 
+    /// Reads the source character again, after the project changed outside the panel.
+    pub fn reload(&mut self) {
+        self.source_text_glyph = None;
+    }
+
     /// The selected glyph's position and source, returning whether the project changed.
     ///
     /// `font` tells which glyph group of the project file an edit goes into.

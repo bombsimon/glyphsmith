@@ -308,6 +308,94 @@ pub fn icon_button(symbol: &str) -> egui::Button<'static> {
         .min_size(Vec2::splat(CONTROL_HEIGHT))
 }
 
+/// A symbol painted on a button, since the interface font may lack it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    /// A diskette.
+    Save,
+    /// An arrow turning back to the left.
+    Undo,
+    /// An arrow turning back to the right.
+    Redo,
+}
+
+impl Icon {
+    fn paint(self, painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+        let stroke = Stroke::new(1.4, color);
+
+        match self {
+            Self::Save => paint_diskette(painter, center, stroke),
+            Self::Undo => paint_turning_arrow(painter, center, 1.0, stroke),
+            Self::Redo => paint_turning_arrow(painter, center, -1.0, stroke),
+        }
+    }
+}
+
+/// A square button with a painted symbol, read out as `label`.
+pub fn painted_button(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
+    let response = ui.add(icon_button(""));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+
+    if ui.is_rect_visible(response.rect) {
+        let color = ui.style().interact(&response).fg_stroke.color;
+        icon.paint(ui.painter(), response.rect.center(), color);
+    }
+
+    response
+}
+
+/// An outline with a cut corner, the shutter at the top and the label at the bottom.
+fn paint_diskette(painter: &egui::Painter, center: egui::Pos2, stroke: Stroke) {
+    let line = |points: &[(f32, f32)]| -> Vec<egui::Pos2> {
+        points.iter().map(|(x, y)| center + vec2(*x, *y)).collect()
+    };
+
+    painter.add(egui::Shape::closed_line(
+        line(&[
+            (-5.5, -5.5),
+            (3.0, -5.5),
+            (5.5, -3.0),
+            (5.5, 5.5),
+            (-5.5, 5.5),
+        ]),
+        stroke,
+    ));
+    painter.line(
+        line(&[(-2.5, -5.5), (-2.5, -2.0), (2.0, -2.0), (2.0, -5.5)]),
+        stroke,
+    );
+    painter.line(
+        line(&[(-3.0, 5.5), (-3.0, 1.0), (3.0, 1.0), (3.0, 5.5)]),
+        stroke,
+    );
+}
+
+/// An arrow pointing left that bends back below itself, mirrored when `direction` is -1.
+fn paint_turning_arrow(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    direction: f32,
+    stroke: Stroke,
+) {
+    let point = |x: f32, y: f32| center + vec2(direction * x, y);
+    let radius = 3.0;
+    let bend = (0..=12).map(|step| {
+        let angle = std::f32::consts::PI * step as f32 / 12.0;
+
+        point(2.0 + radius * angle.sin(), 1.0 - radius * angle.cos())
+    });
+    let shaft = std::iter::once(point(-5.0, -2.0))
+        .chain(bend)
+        .chain([point(-2.0, 4.0)])
+        .collect();
+
+    painter.line(shaft, stroke);
+    painter.line(
+        vec![point(-2.0, -5.0), point(-5.0, -2.0), point(-2.0, 1.0)],
+        stroke,
+    );
+}
+
 /// An on and off switch, as macOS uses for turning a group of settings on.
 pub fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
     let size = vec2(SWITCH_WIDTH, SWITCH_HEIGHT);

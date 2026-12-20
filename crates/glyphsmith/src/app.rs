@@ -26,7 +26,7 @@ use crate::document::{Document, FontChange, ProjectEdit, project_path};
 use crate::font_names::FontNames;
 use crate::font_panel::{FontContext, FontEdit, FontPanel};
 use crate::glyph_panel::GlyphPanel;
-use crate::menu::{Command, Menu};
+use crate::menu::{Command, Menu, UndoState, pass_to_text_field};
 use crate::preview::{CanvasSettings, DevicePreview, LayerFonts};
 use crate::project_panel::{ProjectSettings, SettingsChange, SettingsPane};
 use crate::screen_menu::ScreenChoice;
@@ -157,6 +157,22 @@ fn project_for_screen<'a>(
         Some(screen) => Cow::Owned(scale_for_screen(project, screen)),
         None => Cow::Borrowed(project),
     }
+}
+
+/// Whether a change is still being made, by dragging, typing or holding an arrow key, which
+/// undo takes back as a whole.
+fn is_changing(context: &egui::Context) -> bool {
+    const ARROWS: [Key; 4] = [
+        Key::ArrowLeft,
+        Key::ArrowRight,
+        Key::ArrowUp,
+        Key::ArrowDown,
+    ];
+
+    context.text_edit_focused()
+        || context.input(|input| {
+            input.pointer.any_down() || ARROWS.iter().any(|key| input.key_down(*key))
+        })
 }
 
 pub struct StudioApp {
@@ -671,6 +687,7 @@ impl StudioApp {
             Command::Export => self.export(),
             Command::ExportSnowb => self.export_snowb(),
             Command::ProjectSettings => self.project_settings.open = true,
+            Command::Undo | Command::Redo => self.step_through_history(command, ui),
             Command::ZoomIn => self.preview.zoom_in(),
             Command::ZoomOut => self.preview.zoom_out(),
             Command::ActualSize => self.preview.actual_size(),
@@ -678,6 +695,73 @@ impl StudioApp {
             Command::Appearance(appearance) => self.set_appearance(ui, appearance),
             Command::InstallCommandLineTool => self.install_command_line_tool(),
             Command::Quit => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
+        }
+    }
+
+    /// Undoes or redoes a change to the project, or what was typed in the focused text field.
+    fn step_through_history(&mut self, command: Command, ui: &Ui) {
+        // Going back in the middle of a drag would leave it moving something else.
+        if pass_to_text_field(ui.ctx(), command) || ui.input(|input| input.pointer.any_down()) {
+            return;
+        }
+
+        let screen_before = self.document.file.set().preview_screen.clone();
+        let stepped = match command {
+            Command::Redo => self.document.redo(),
+            _ => self.document.undo(),
+        };
+
+        match stepped {
+            Ok(true) => self.show_restored_project(screen_before.as_ref()),
+            Ok(false) => {}
+            Err(error) => {
+                self.status = Some(Status::Error(format!(
+                    "Could not go back to the change: {error:#}"
+                )));
+            }
+        }
+    }
+
+    /// Shows the project after undoing or redoing, on another screen only when the step
+    /// changed the one the project names.
+    fn show_restored_project(&mut self, screen_before: Option<&ReferenceScreen>) {
+        let set = self.document.file.set();
+
+        if set.preview_screen.as_ref() != screen_before
+            && let Some(screen) = &self.document.previewed_on
+        {
+            self.preview.select_reference_screen(screen);
+        }
+
+        if !self.preview.background_matches(&set.background) {
+            self.preview.load_background(&set.background);
+        }
+
+        self.preview.reload_face_texts(&set.preview);
+        self.face_screen = self.preview.reference_screen();
+        self.glyph_panel.reload();
+        self.needs_rebuild = true;
+        self.edits += 1;
+    }
+
+    /// Makes a finished change a step to undo, and shows in the menu what can be undone.
+    fn track_changes(&mut self, ui: &Ui) {
+        self.document.previewed_on = self.preview.reference_screen();
+        self.document.track_changes(!is_changing(ui.ctx()));
+
+        // A text field has steps of its own.
+        let typing = ui.ctx().text_edit_focused();
+        let state = self.undo_state();
+        self.menu.show_undo_state(UndoState {
+            can_undo: state.can_undo || typing,
+            can_redo: state.can_redo || typing,
+        });
+    }
+
+    fn undo_state(&self) -> UndoState {
+        UndoState {
+            can_undo: self.document.can_undo(),
+            can_redo: self.document.can_redo(),
         }
     }
 
@@ -707,7 +791,7 @@ impl StudioApp {
         }
     }
 
-    /// The device picker on the left, and zoom and export on the right.
+    /// Save, undo, redo and the device picker on the left, and zoom and export on the right.
     fn toolbar(&mut self, ui: &mut Ui) -> Option<Command> {
         // Empty parts of the toolbar move the window, like the title bar above it.
         let background = ui.interact(
@@ -731,6 +815,9 @@ impl StudioApp {
             ExportTarget::of(&self.document.project).label()
         );
         let export_label = "Export";
+        let undo_state = self.undo_state();
+        // A new project can be saved before anything in it changes.
+        let can_save = self.document.has_unsaved_changes || self.document.path.is_none();
         // Both sides change the preview, one after the other.
         let preview = RefCell::new(&mut self.preview);
         let appearance = self.appearance;
@@ -739,10 +826,12 @@ impl StudioApp {
         let (menu_command, export_clicked) = egui::Sides::new().show(
             ui,
             |ui| {
-                let command = Menu::toolbar_button(ui, appearance);
+                let command = Menu::toolbar_button(ui, appearance, undo_state);
+                let button = Menu::document_buttons(ui, can_save, undo_state);
+                ui.add_space(8.0);
                 preview.borrow_mut().device_picker(ui);
 
-                command
+                command.or(button)
             },
             |ui| {
                 let export = ui
@@ -1222,6 +1311,7 @@ impl eframe::App for StudioApp {
         }
 
         self.sync_face_texts();
+        self.track_changes(ui);
 
         color_field::update(ui.ctx());
 

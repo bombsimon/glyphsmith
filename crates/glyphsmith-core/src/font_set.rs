@@ -1211,6 +1211,14 @@ pub struct FontSetDocument {
     set: FontSet,
 }
 
+/// A project file as it was at one moment, to go back to with [`FontSetDocument::restore`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FontSetSnapshot {
+    text: String,
+    /// The folder the paths in the text start from.
+    folder: PathBuf,
+}
+
 impl FontSetDocument {
     pub fn open(path: &Path, catalog: &DeviceCatalog) -> Result<Self, FontSetError> {
         let folder = path.parent().unwrap_or(Path::new("")).to_path_buf();
@@ -1254,6 +1262,32 @@ impl FontSetDocument {
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
         fs::write(path, self.text())
+    }
+
+    pub fn snapshot(&self) -> FontSetSnapshot {
+        FontSetSnapshot {
+            text: self.text(),
+            folder: self.folder.clone(),
+        }
+    }
+
+    /// Goes back to `snapshot`, with its paths changed to start from the folder the project is
+    /// in now, which saving may have moved since.
+    pub fn restore(&mut self, snapshot: &FontSetSnapshot) -> Result<(), FontSetError> {
+        let mut restored = snapshot
+            .text
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|error| invalid(error.to_string()))?;
+
+        if snapshot.folder != self.folder {
+            move_paths(&mut restored, &snapshot.folder, &self.folder, false);
+        }
+
+        self.change(|document| {
+            *document = restored;
+
+            Ok(())
+        })
     }
 
     /// A setting as the file writes it, like `size` or `stroke`, taken from a font edited in
@@ -1702,22 +1736,9 @@ impl FontSetDocument {
 
         if folder != self.folder {
             let old_folder = self.folder.clone();
-            let moved = |relative: &str| {
-                // Files brought along keep their place beside the project.
-                if bring_files && is_inside(relative) {
-                    return relative.to_owned();
-                }
-
-                let moved = crate::paths::normalize(&absolute(&old_folder).join(relative));
-
-                portable_path(&moved, &absolute(&folder))
-            };
 
             self.change(|document| {
-                for path in file_paths_mut(document) {
-                    let new = moved(path.as_str().unwrap_or_default());
-                    *path = new.into();
-                }
+                move_paths(document, &old_folder, &folder, bring_files);
 
                 Ok(())
             })?;
@@ -1771,6 +1792,21 @@ impl FontSetDocument {
         self.document = document;
 
         Ok(())
+    }
+}
+
+/// Changes the paths in the file from starting in one folder to starting in another.
+fn move_paths(document: &mut toml_edit::DocumentMut, from: &Path, to: &Path, files_moved: bool) {
+    for path in file_paths_mut(document) {
+        let relative = path.as_str().unwrap_or_default();
+
+        // Files brought along keep their place beside the project.
+        if files_moved && is_inside(relative) {
+            continue;
+        }
+
+        let moved = crate::paths::normalize(&absolute(from).join(relative));
+        *path = portable_path(&moved, &absolute(to)).into();
     }
 }
 

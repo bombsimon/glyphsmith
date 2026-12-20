@@ -4,12 +4,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use glyphsmith_core::device::DeviceCatalog;
-use glyphsmith_core::font_set::{FontSetDocument, SetFont, snowb};
+use glyphsmith_core::font_set::{FontSetDocument, FontSetSnapshot, SetFont, snowb};
 use glyphsmith_core::paths::project_stem;
-use glyphsmith_core::sbf::Project;
+use glyphsmith_core::sbf::{Project, ReferenceScreen};
 use glyphsmith_core::target::ExportTarget;
 
 use crate::font_panel::FontEdit;
+use crate::history::{History, View};
 
 /// A change to a whole font of the project, made to the one being edited.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,6 +57,11 @@ pub struct Document {
     pub file: FontSetDocument,
     /// The font being edited, by its place in the file.
     pub active: usize,
+    /// The screen the project is previewed on, which undoing a change of screen goes back to.
+    pub previewed_on: Option<ReferenceScreen>,
+    history: History,
+    /// The file as last opened or saved, or `None` when it was never on disk.
+    saved: Option<FontSetSnapshot>,
     /// Where an unsaved import keeps the font files it wrote, which saving brings along.
     staging: Option<tempfile::TempDir>,
 }
@@ -81,13 +87,19 @@ impl Document {
             FontSetDocument::from_text(&imported.text, staging.path().to_path_buf(), catalog)?;
         let mut document = Self::editing(file, None);
         document.has_unsaved_changes = true;
+        document.saved = None;
         document.staging = Some(staging);
 
         Ok((document, imported.dropped))
     }
 
     fn editing(file: FontSetDocument, path: Option<PathBuf>) -> Self {
+        let opened = file.snapshot();
+
         Self {
+            previewed_on: None,
+            history: History::new(opened.clone()),
+            saved: Some(opened),
             project: file.set().fonts[0].project.clone(),
             path,
             has_unsaved_changes: false,
@@ -228,17 +240,81 @@ impl Document {
         Ok(())
     }
 
+    /// Follows the project for undo. Changes become one step when `settled`, so a drag or a
+    /// typed text is undone as a whole.
+    pub fn track_changes(&mut self, settled: bool) {
+        let view = View {
+            font: self.active,
+            screen: self.previewed_on.clone(),
+        };
+
+        self.history.track(self.file.snapshot(), view, settled);
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    /// Takes back the last change, returning whether there was one.
+    pub fn undo(&mut self) -> Result<bool> {
+        self.track_changes(true);
+        let step = self.history.undo();
+
+        self.show_step(step)
+    }
+
+    /// Makes the last change taken back again, returning whether there was one.
+    pub fn redo(&mut self) -> Result<bool> {
+        self.track_changes(true);
+        let step = self.history.redo();
+
+        self.show_step(step)
+    }
+
+    fn show_step(&mut self, step: Option<(FontSetSnapshot, View)>) -> Result<bool> {
+        let Some((file, view)) = step else {
+            return Ok(false);
+        };
+
+        self.file.restore(&file)?;
+        let restored = self.file.snapshot();
+        self.has_unsaved_changes = self.saved.as_ref() != Some(&restored);
+        self.history.rewrite_present(restored);
+        self.previewed_on = view.screen;
+        self.select_font(view.font);
+
+        Ok(true)
+    }
+
     /// Saves the project, with the paths in it changed to start from the new place.
     pub fn save_as(&mut self, path: &Path) -> Result<()> {
+        self.track_changes(true);
+        let result = self.write_to(path);
+        let written = self.file.snapshot();
+        // The paths may have moved even when writing the file then failed.
+        self.history.rewrite_present(written.clone());
+        result?;
+
+        self.saved = Some(written);
+        self.path = Some(path.to_path_buf());
+        self.has_unsaved_changes = false;
+
+        Ok(())
+    }
+
+    fn write_to(&mut self, path: &Path) -> Result<()> {
         if self.staging.is_some() {
             self.file.save_as_with_files(path)?;
             self.staging = None;
+            // Earlier steps can name staged fonts that weren't brought along and are now gone.
+            self.history = History::new(self.file.snapshot());
         } else {
             self.file.save_as(path)?;
         }
-
-        self.path = Some(path.to_path_buf());
-        self.has_unsaved_changes = false;
 
         Ok(())
     }
@@ -481,6 +557,104 @@ mod tests {
         assert_eq!(edited(&document), "time");
         assert!(document.change_font(FontChange::Remove).is_err());
         assert!(document.has_unsaved_changes);
+    }
+
+    fn resize(document: &mut Document, size: i32) {
+        let mut edited = document.project.clone();
+        edited.font_mut().size = size;
+        document.apply(&[FontEdit::Set("size")], &edited).unwrap();
+    }
+
+    fn size(document: &Document) -> i32 {
+        document.project.font().unwrap().size
+    }
+
+    #[test]
+    fn undoes_and_redoes_a_settled_change_as_one_step() {
+        let mut document = document();
+        let opened = document.file.text();
+        document.track_changes(true);
+
+        for dragged in [81, 82, 83] {
+            resize(&mut document, dragged);
+            document.track_changes(false);
+        }
+
+        assert!(
+            document.can_undo(),
+            "a change still being made can be undone"
+        );
+        document.track_changes(true);
+        resize(&mut document, 90);
+        document.track_changes(true);
+
+        assert!(document.undo().unwrap());
+        assert_eq!(size(&document), 83);
+        assert!(document.undo().unwrap());
+        assert_eq!(document.file.text(), opened);
+        assert!(!document.has_unsaved_changes);
+        assert!(!document.undo().unwrap());
+
+        assert!(document.redo().unwrap());
+        assert_eq!(size(&document), 83);
+        assert!(document.has_unsaved_changes);
+
+        resize(&mut document, 70);
+        document.track_changes(true);
+        assert!(
+            !document.can_redo(),
+            "a new change replaces the undone ones"
+        );
+    }
+
+    #[test]
+    fn shows_the_font_a_step_changed() {
+        let mut document = document();
+        document.track_changes(true);
+        document.select_font(1);
+        document.track_changes(true);
+        resize(&mut document, 30);
+        document.track_changes(true);
+        document.select_font(0);
+        document.track_changes(true);
+
+        document.undo().unwrap();
+        assert_eq!((document.active, size(&document)), (1, 24));
+        document.select_font(0);
+        document.track_changes(true);
+        document.redo().unwrap();
+        assert_eq!((document.active, size(&document)), (1, 30));
+
+        document.change_font(FontChange::Remove).unwrap();
+        document.undo().unwrap();
+        assert_eq!(document.font().name, "date");
+    }
+
+    #[test]
+    fn undoes_past_a_save_with_paths_from_the_new_folder() {
+        let parent = tempfile::tempdir().unwrap();
+        let (old, new) = (parent.path().join("old"), parent.path().join("new"));
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&new).unwrap();
+        let path = old.join("face.toml");
+        fs::write(
+            &path,
+            "output = \"out\"\n\n[fonts.time]\ntext = \"0\"\nsize = 80\nsources = [{ file = \"a.ttf\" }]\n",
+        )
+        .unwrap();
+        let mut document = Document::open(&path, &DeviceCatalog::default()).unwrap();
+        resize(&mut document, 90);
+        document.save_as(&new.join("face.toml")).unwrap();
+
+        assert!(document.undo().unwrap());
+        assert_eq!(size(&document), 80);
+        assert!(document.has_unsaved_changes);
+        let text = document.file.text();
+        assert!(text.contains("../old/a.ttf"), "{text}");
+
+        assert!(document.redo().unwrap());
+        assert!(!document.has_unsaved_changes);
+        assert!(!document.redo().unwrap());
     }
 
     #[test]
