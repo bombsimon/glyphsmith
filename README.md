@@ -224,7 +224,8 @@ A single font can change its preset's design screen or fallback, like
   Trying other watches never changes which sizes are built.
 
 With a preset, the **Font** tab shows the size as a share of the screen,
-beside what it comes to in pixels on the previewed watch.
+beside its pixels on the previewed watch. It also says when that watch isn't
+in the preset, or loads another font instead.
 
 ## Studio
 

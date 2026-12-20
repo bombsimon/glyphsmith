@@ -531,6 +531,17 @@ impl FontSet {
     }
 }
 
+/// How a font is used on a watch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenUse {
+    /// It's designed for the watch's screen, or scaled to it.
+    BuiltFor,
+    /// It isn't built for the screen, so the watch loads it at its design size.
+    Fallback,
+    /// The watch doesn't load it, but the font at this place under the same id, if any.
+    Unused { instead: Option<usize> },
+}
+
 /// What exporting one font of a set wrote, with the warnings from building it.
 #[derive(Debug)]
 pub struct SetFontExport {
@@ -561,10 +572,48 @@ impl FontSet {
 
     /// The font a watch with `screen` loads under `id`, as it's built for that watch, with
     /// its place in the list.
+    pub fn font_for_screen(&self, id: &str, screen: &ReferenceScreen) -> Option<(usize, Project)> {
+        let (index, _) = self.loaded_font(id, screen)?;
+
+        Some((index, self.project_for_screen(index, screen)))
+    }
+
+    /// The font at `index` as it's built for a watch with `screen`, which is at its design
+    /// size when it isn't built for that screen.
+    pub fn project_for_screen(&self, index: usize, screen: &ReferenceScreen) -> Project {
+        let project = &self.fonts[index].project;
+
+        match self.screen_use(index, screen) {
+            ScreenUse::BuiltFor => scale_for_screen(project, screen),
+            ScreenUse::Fallback | ScreenUse::Unused { .. } => project.clone(),
+        }
+    }
+
+    /// Whether a watch with `screen` loads the font at `index`, under any of its ids.
+    pub fn screen_use(&self, index: usize, screen: &ReferenceScreen) -> ScreenUse {
+        let loaded: Vec<(usize, ScreenUse)> = self.fonts[index]
+            .project
+            .export_outputs
+            .iter()
+            .filter_map(|output| self.loaded_font(&output_id(output), screen))
+            .collect();
+
+        loaded
+            .iter()
+            .find(|(loaded, _)| *loaded == index)
+            .map_or_else(
+                || ScreenUse::Unused {
+                    instead: loaded.first().map(|(instead, _)| *instead),
+                },
+                |(_, screen_use)| *screen_use,
+            )
+    }
+
+    /// The place of the font a watch with `screen` loads under `id`, and how it's used there.
     ///
     /// A font written to the screen's own folder wins, as Connect IQ looks there first. Any
     /// other watch gets the fallback at its design size, unscaled.
-    pub fn font_for_screen(&self, id: &str, screen: &ReferenceScreen) -> Option<(usize, Project)> {
+    fn loaded_font(&self, id: &str, screen: &ReferenceScreen) -> Option<(usize, ScreenUse)> {
         let mut fallback = None;
 
         for (index, set_font) in self.fonts.iter().enumerate() {
@@ -573,33 +622,34 @@ impl FontSet {
                 .export_outputs
                 .iter()
                 .any(|output| output_id(output) == id);
+
             if !exports_id {
                 continue;
             }
 
-            // Without a design screen it's built once at its own size, which every watch
-            // without a folder of its own loads.
-            let Some(design) = project
+            let design = project
                 .font()
-                .and_then(|font| font.reference_screen.as_ref())
-            else {
-                fallback.get_or_insert_with(|| (index, project.clone()));
+                .and_then(|font| font.reference_screen.as_ref());
+            let is_design = design.is_some_and(|design| same_folder(design, screen));
+            let is_scaled_to = design.is_some()
+                && project
+                    .export_screens
+                    .iter()
+                    .any(|other| same_folder(other, screen));
 
-                continue;
-            };
-
-            let in_own_folder = project
-                .export_screens
-                .iter()
-                .any(|other| same_folder(other, screen))
-                || (project.design_size_in_screen_folder && same_folder(design, screen));
-
-            if in_own_folder {
-                return Some((index, scale_for_screen(project, screen)));
+            if is_scaled_to || (project.design_size_in_screen_folder && is_design) {
+                return Some((index, ScreenUse::BuiltFor));
             }
 
-            if !project.design_size_in_screen_folder && fallback.is_none() {
-                fallback = Some((index, project.clone()));
+            // Without a design screen it's built once at its own size, which every watch
+            // without a folder of its own loads.
+            if design.is_none() || !project.design_size_in_screen_folder {
+                let screen_use = if is_design {
+                    ScreenUse::BuiltFor
+                } else {
+                    ScreenUse::Fallback
+                };
+                fallback.get_or_insert((index, screen_use));
             }
         }
 
@@ -2408,6 +2458,30 @@ outputs = ["date", { file = "date_large", id = "Big" }]
             "unlisted gets the fallback"
         );
         assert_eq!(found("Time", &round(454)), None);
+    }
+
+    #[test]
+    fn scales_a_font_only_for_the_screens_it_is_built_for() {
+        let set = parse(SET).unwrap();
+        let check = |index: usize, side: u32, expected: ScreenUse, size: i32| {
+            let name = format!("round-{side}x{side}");
+            let screen = ReferenceScreen::parse_qualified(&name).unwrap();
+            let project = set.project_for_screen(index, &screen);
+
+            assert_eq!(
+                set.screen_use(index, &screen),
+                expected,
+                "{index} on {name}"
+            );
+            assert_eq!(project.font().unwrap().size, size, "{index} on {name}");
+        };
+
+        check(0, 454, ScreenUse::BuiltFor, 24);
+        check(0, 390, ScreenUse::BuiltFor, 21);
+        check(0, 416, ScreenUse::Fallback, 24);
+        check(0, 240, ScreenUse::Unused { instead: Some(2) }, 24);
+        check(2, 240, ScreenUse::BuiltFor, 17);
+        check(2, 454, ScreenUse::Unused { instead: Some(0) }, 17);
     }
 
     #[test]

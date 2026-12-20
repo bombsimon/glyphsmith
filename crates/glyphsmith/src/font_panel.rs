@@ -6,7 +6,7 @@ use eframe::egui::{self, Align, ComboBox, DragValue, Layout, Ui};
 use glyphsmith_core::bmfont::{SOLID_FILL, fit_line_to_characters};
 use glyphsmith_core::font_file::extract_face;
 use glyphsmith_core::font_set::snowb::screen_name;
-use glyphsmith_core::font_set::{FontSet, Origin, SetFont, font_title};
+use glyphsmith_core::font_set::{FontSet, Origin, ScreenUse, SetFont, font_title};
 use glyphsmith_core::fonts_xml::resource_id;
 use glyphsmith_core::installed_fonts::{InstalledFace, InstalledFamily};
 use glyphsmith_core::render::FontAxis;
@@ -155,12 +155,20 @@ impl FontPanel {
         context: &FontContext,
     ) -> Vec<FontEdit> {
         let FontContext {
+            set,
             font,
             font_names,
             screen,
             editing_defaults,
             ..
         } = *context;
+        // A font without a preset is the same on every screen, so there's nothing to tell.
+        let on_screen = screen.and_then(|screen| {
+            reference_screen(&font.project)?;
+            let index = set.fonts.iter().position(|other| other.name == font.name)?;
+
+            Some((screen, set.screen_use(index, screen)))
+        });
         let mut origins = Origins {
             font,
             editing_defaults,
@@ -174,7 +182,7 @@ impl FontPanel {
             Self::variations(ui, project, font_names.axes(), &mut origins);
         });
         theme::section(ui, "Size", |ui| {
-            self.size(ui, project, screen, &mut origins);
+            self.size(ui, project, set, on_screen, &mut origins);
         });
         theme::section(ui, "Included Characters", |ui| {
             origins.label(ui, "Characters", "text");
@@ -218,11 +226,19 @@ impl FontPanel {
         &mut self,
         ui: &mut Ui,
         project: &mut Project,
-        screen: Option<&ReferenceScreen>,
+        set: &FontSet,
+        on_screen: Option<(&ReferenceScreen, ScreenUse)>,
         origins: &mut Origins,
     ) {
         let font = project.font_mut();
-        origins.row(ui, "Size", "size", |ui| Self::size_field(ui, font, screen));
+        origins.row(ui, "Size", "size", |ui| {
+            Self::size_field(ui, font, on_screen)
+        });
+
+        if let Some(note) = on_screen.and_then(|(_, screen_use)| screen_note(set, screen_use)) {
+            theme::caption(ui, note);
+        }
+
         origins.row(ui, "Line height", "line_height", |ui| {
             theme::number_field(
                 ui,
@@ -296,7 +312,11 @@ impl FontPanel {
     }
 
     /// The font size in pixels, or as a share of the screen when it scales.
-    fn size_field(ui: &mut Ui, font: &mut Font, screen: Option<&ReferenceScreen>) -> bool {
+    fn size_field(
+        ui: &mut Ui,
+        font: &mut Font,
+        on_screen: Option<(&ReferenceScreen, ScreenUse)>,
+    ) -> bool {
         let reference = font
             .reference_screen
             .as_ref()
@@ -325,13 +345,17 @@ impl FontPanel {
             font.size = (percent * reference as f32 / 100.0).round().max(1.0) as i32;
         }
 
-        if let Some(screen) = screen {
-            let pixels =
-                (font.size as f32 * screen.shorter_side() as f32 / reference as f32).round();
-            ui.label(
-                egui::RichText::new(format!("of screen, {pixels} px here"))
-                    .color(theme::secondary_text_color(ui)),
-            );
+        if let Some((screen, screen_use)) = on_screen {
+            let text = match screen_use {
+                ScreenUse::BuiltFor => {
+                    let ratio = screen.shorter_side() as f32 / reference as f32;
+
+                    format!("of screen, {} px here", (font.size as f32 * ratio).round())
+                }
+                ScreenUse::Fallback => format!("of design, {} px here", font.size),
+                ScreenUse::Unused { .. } => format!("of design, {} px", font.size),
+            };
+            ui.label(egui::RichText::new(text).color(theme::secondary_text_color(ui)));
         }
 
         changed
@@ -711,6 +735,25 @@ impl FontPanel {
 }
 
 /// Names a screen for people, like `fenix843mm, 416×416` or `a 454×454 screen`.
+/// Why the previewed watch doesn't show the font scaled to its screen, when it doesn't.
+fn screen_note(set: &FontSet, screen_use: ScreenUse) -> Option<String> {
+    match screen_use {
+        ScreenUse::BuiltFor => None,
+        ScreenUse::Fallback => Some(
+            "Not built for the previewed screen, which loads it unscaled. Add the screen to \
+             its preset to scale it."
+                .to_owned(),
+        ),
+        ScreenUse::Unused { instead } => Some(match instead {
+            Some(index) => format!(
+                "The previewed screen loads {} instead.",
+                font_title(&set.fonts[index].name)
+            ),
+            None => "The previewed screen doesn't load this font.".to_owned(),
+        }),
+    }
+}
+
 fn describe_screen(screen: &ReferenceScreen) -> String {
     // A screen named by its size already says it.
     if screen.device.is_empty() || ReferenceScreen::parse_qualified(&screen.device).is_some() {

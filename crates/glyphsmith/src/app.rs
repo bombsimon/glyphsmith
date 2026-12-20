@@ -1,6 +1,5 @@
 //! The studio window: font settings, device preview and glyphs side by side.
 
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,7 +15,7 @@ use glyphsmith_core::device::DeviceSource;
 use glyphsmith_core::font_set::snowb::screen_name;
 use glyphsmith_core::font_set::{SetFontExport, font_title, output_id};
 use glyphsmith_core::sbf::{Project, ReferenceScreen};
-use glyphsmith_core::screen_scale::{reference_screen, scale_for_screen};
+use glyphsmith_core::screen_scale::reference_screen;
 use glyphsmith_core::target::ExportTarget;
 
 use crate::atlas::BuiltFont;
@@ -148,17 +147,6 @@ struct FaceBuild {
 }
 
 type FaceFonts = Vec<(String, Result<BitmapFont, Option<String>>)>;
-
-/// The project as built for a screen, or as it is when it doesn't scale.
-fn project_for_screen<'a>(
-    project: &'a Project,
-    screen: Option<&ReferenceScreen>,
-) -> Cow<'a, Project> {
-    match screen {
-        Some(screen) => Cow::Owned(scale_for_screen(project, screen)),
-        None => Cow::Borrowed(project),
-    }
-}
 
 /// Whether a change is still being made, by dragging, typing or holding an arrow key, which
 /// undo takes back as a whole.
@@ -516,8 +504,15 @@ impl StudioApp {
 
         self.needs_rebuild = false;
         self.built_for_screen = self.preview.reference_screen();
-        let project =
-            project_for_screen(&self.document.project, self.built_for_screen.as_ref()).into_owned();
+        // The same font the watch loads, so the glyphs and page match the texts on the face.
+        let project = match &self.built_for_screen {
+            Some(screen) => self
+                .document
+                .file
+                .set()
+                .project_for_screen(self.document.active, screen),
+            None => self.document.project.clone(),
+        };
         let (sender, receiver) = channel();
         let context = ui.ctx().clone();
 
