@@ -14,6 +14,7 @@ use quick_xml::{Reader, Writer, XmlVersion};
 
 use crate::bmfont::BitmapFont;
 use crate::character;
+use crate::export::ExportMode;
 
 pub const FILE_NAME: &str = "fonts.xml";
 
@@ -114,10 +115,12 @@ pub fn update(xml: &str, font: &FontDeclaration) -> Result<(String, Change), Fon
     Ok((rewrite(xml, font, matching)?, change))
 }
 
-/// Updates `fonts.xml` in `folder` when there is one, returning what changed.
+/// Updates `fonts.xml` in `folder` when there is one, returning what changed, or in a check
+/// what would.
 pub fn update_in_folder(
     folder: &Path,
     font: &FontDeclaration,
+    mode: ExportMode,
 ) -> Result<Option<Change>, FontsXmlError> {
     let path = folder.join(FILE_NAME);
 
@@ -126,7 +129,10 @@ pub fn update_in_folder(
     }
 
     let (xml, change) = update(&fs::read_to_string(&path)?, font)?;
-    fs::write(&path, xml)?;
+
+    if mode == ExportMode::Write {
+        fs::write(&path, xml)?;
+    }
 
     Ok(Some(change))
 }
@@ -538,12 +544,15 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let font = declaration("Steps", "steps.fnt", "0");
 
-        assert_eq!(update_in_folder(folder.path(), &font).unwrap(), None);
+        assert_eq!(
+            update_in_folder(folder.path(), &font, ExportMode::Write).unwrap(),
+            None
+        );
 
         fs::write(folder.path().join(FILE_NAME), FONTS_XML).unwrap();
 
         assert_eq!(
-            update_in_folder(folder.path(), &font).unwrap(),
+            update_in_folder(folder.path(), &font, ExportMode::Write).unwrap(),
             Some(Change::Added)
         );
         assert!(

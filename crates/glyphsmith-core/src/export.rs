@@ -39,10 +39,19 @@ pub enum ExportError {
     },
 }
 
+/// Whether an export writes its files, or only finds the files that writing would change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportMode {
+    Write,
+    /// Writes nothing, so CI can tell built fonts that weren't rebuilt after a change.
+    Check,
+}
+
 /// What exporting one font wrote.
 #[derive(Debug)]
 pub struct Export {
-    /// Every file written, the `.fnt` first.
+    /// Every file written, the `.fnt` first. In a check, every file writing would change,
+    /// `fonts.xml` included.
     pub written: Vec<PathBuf>,
     /// How the `fonts.xml` beside the font changed, with the font's id, when there is one.
     pub fonts_xml: Option<(Change, String)>,
@@ -86,6 +95,7 @@ pub fn export_font(
     characters: &str,
     fnt_path: &Path,
     font_id: Option<&str>,
+    mode: ExportMode,
 ) -> Result<Export, ExportError> {
     let stem = file_stem(fnt_path)?;
     let folder = fnt_path.parent().unwrap_or(Path::new(""));
@@ -93,10 +103,20 @@ pub fn export_font(
 
     for file in font.files(&stem)? {
         let path = folder.join(&file.name);
-        fs::write(&path, &file.contents).map_err(|source| ExportError::Write {
-            path: path.clone(),
-            source,
-        })?;
+
+        match mode {
+            ExportMode::Write => {
+                fs::write(&path, &file.contents).map_err(|source| ExportError::Write {
+                    path: path.clone(),
+                    source,
+                })?;
+            }
+            ExportMode::Check if fs::read(&path).ok().as_deref() == Some(&file.contents[..]) => {
+                continue;
+            }
+            ExportMode::Check => {}
+        }
+
         written.push(path);
     }
 
@@ -113,12 +133,16 @@ pub fn export_font(
         declaration.id = id.to_owned();
     }
 
-    let change = fonts_xml::update_in_folder(folder, &declaration).map_err(|source| {
+    let change = fonts_xml::update_in_folder(folder, &declaration, mode).map_err(|source| {
         ExportError::FontsXml {
             path: folder.join(fonts_xml::FILE_NAME),
             source,
         }
     })?;
+
+    if mode == ExportMode::Check && change.is_some_and(|change| change != Change::Unchanged) {
+        written.push(folder.join(fonts_xml::FILE_NAME));
+    }
 
     Ok(Export {
         written,
@@ -133,6 +157,7 @@ pub fn export_all(
     font: &BitmapFont,
     project: &Project,
     outputs: &[ExportOutput],
+    mode: ExportMode,
 ) -> Result<Vec<OutputExport>, ExportError> {
     let design_screen = design_screen_folder(project)?;
     let needs_reference = !project.export_screens.is_empty() || design_screen.is_some();
@@ -162,17 +187,17 @@ pub fn export_all(
                 Some(screen) => path_for_screen(&fnt_path, screen),
                 None => fnt_path.clone(),
             };
-            create_folder_for(&design_path)?;
-            let export = export_font(font, &project.text, &design_path, font_id)?;
+            create_folder_for(&design_path, mode)?;
+            let export = export_font(font, &project.text, &design_path, font_id, mode)?;
             let screens = screen_fonts
                 .iter()
                 .map(|(screen, screen_font)| {
                     let path = path_for_screen(&fnt_path, screen);
-                    create_folder_for(&path)?;
+                    create_folder_for(&path, mode)?;
 
                     Ok(ScreenExport {
                         screen: (*screen).clone(),
-                        export: export_font(screen_font, &project.text, &path, font_id)?,
+                        export: export_font(screen_font, &project.text, &path, font_id, mode)?,
                         warnings: screen_font.warnings.clone(),
                     })
                 })
@@ -207,9 +232,9 @@ fn same_screen(left: &ReferenceScreen, right: &ReferenceScreen) -> bool {
     resource_folder(left) == resource_folder(right)
 }
 
-fn create_folder_for(path: &Path) -> Result<(), ExportError> {
+fn create_folder_for(path: &Path, mode: ExportMode) -> Result<(), ExportError> {
     match path.parent() {
-        Some(folder) if !folder.as_os_str().is_empty() => {
+        Some(folder) if mode == ExportMode::Write && !folder.as_os_str().is_empty() => {
             fs::create_dir_all(folder).map_err(|source| ExportError::Write {
                 path: folder.to_path_buf(),
                 source,
@@ -343,8 +368,14 @@ mod tests {
         let project = sample_project();
         let font = BitmapFontBuilder::new(&project).build().unwrap();
 
-        let export =
-            export_font(&font, &project.text, &folder.path().join("time.fnt"), None).unwrap();
+        let export = export_font(
+            &font,
+            &project.text,
+            &folder.path().join("time.fnt"),
+            None,
+            ExportMode::Write,
+        )
+        .unwrap();
 
         assert!(
             fs::read_to_string(&export.written[0])
@@ -367,8 +398,14 @@ mod tests {
         )
         .unwrap();
 
-        let export =
-            export_font(&font, &project.text, &folder.path().join("time.fnt"), None).unwrap();
+        let export = export_font(
+            &font,
+            &project.text,
+            &folder.path().join("time.fnt"),
+            None,
+            ExportMode::Write,
+        )
+        .unwrap();
 
         assert!(export.written.iter().all(|path| path.is_file()));
         assert!(export.fonts_xml.is_none());
@@ -394,6 +431,7 @@ mod tests {
             "0123456789:\u{f004}",
             &folder.path().join("time.fnt"),
             None,
+            ExportMode::Write,
         )
         .unwrap();
         let xml = fs::read_to_string(folder.path().join(fonts_xml::FILE_NAME)).unwrap();
@@ -425,6 +463,57 @@ mod tests {
     }
 
     #[test]
+    fn checks_which_files_a_build_would_change_without_writing_them() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut project = example_project();
+        project.export_screens = vec![screen(260, 260, "round")];
+        let font = BitmapFontBuilder::new(&project).build().unwrap();
+        let outputs = [output(
+            &folder.path().join("resources/fonts/heart_rate"),
+            "",
+        )];
+        let changed = |project: &Project| -> Vec<PathBuf> {
+            let font = BitmapFontBuilder::new(project).build().unwrap();
+            let mut paths: Vec<PathBuf> = export_all(&font, project, &outputs, ExportMode::Check)
+                .unwrap()
+                .into_iter()
+                .flat_map(|output| {
+                    let screens = output.screens.into_iter().map(|screen| screen.export);
+                    std::iter::once(output.export).chain(screens)
+                })
+                .flat_map(|export| export.written)
+                .collect();
+            paths.sort();
+
+            paths
+        };
+        let relative = |path: &str| folder.path().join(path);
+
+        assert_eq!(
+            changed(&project),
+            [
+                relative("resources/fonts/heart_rate.fnt"),
+                relative("resources/fonts/heart_rate.png"),
+                relative("resources-round-260x260/fonts/heart_rate.fnt"),
+                relative("resources-round-260x260/fonts/heart_rate.png"),
+            ]
+        );
+        assert!(!folder.path().join("resources").exists());
+
+        export_all(&font, &project, &outputs, ExportMode::Write).unwrap();
+        let fonts_xml = relative("resources/fonts").join(fonts_xml::FILE_NAME);
+        fs::write(&fonts_xml, "<resources><fonts></fonts></resources>").unwrap();
+
+        assert_eq!(changed(&project), [fonts_xml]);
+
+        export_all(&font, &project, &outputs, ExportMode::Write).unwrap();
+        assert_eq!(changed(&project), Vec::<PathBuf>::new());
+
+        project.font_mut().size += 2;
+        assert_eq!(changed(&project).len(), 4);
+    }
+
+    #[test]
     fn exports_every_size_into_its_own_folder() {
         let folder = tempfile::tempdir().unwrap();
         let declared = folder.path().join("resources-round-260x260/fonts");
@@ -442,7 +531,7 @@ mod tests {
             "",
         )];
 
-        let exports = export_all(&font, &project, &outputs).unwrap();
+        let exports = export_all(&font, &project, &outputs, ExportMode::Write).unwrap();
         let screens = &exports[0].screens;
 
         assert_eq!(screens.len(), 2);
@@ -481,7 +570,7 @@ mod tests {
             output(&base.join("date_large"), ""),
         ];
 
-        let exports = export_all(&font, &project, &outputs).unwrap();
+        let exports = export_all(&font, &project, &outputs, ExportMode::Write).unwrap();
 
         assert_eq!(exports.len(), 2);
         assert_eq!(
@@ -509,7 +598,12 @@ mod tests {
         project.export_screens = vec![screen(260, 260, "round")];
 
         assert!(matches!(
-            export_all(&font, &project, &[output(Path::new("heart_rate"), "")]),
+            export_all(
+                &font,
+                &project,
+                &[output(Path::new("heart_rate"), "")],
+                ExportMode::Write
+            ),
             Err(ExportError::NoReferenceScreen)
         ));
     }

@@ -17,7 +17,9 @@ use thiserror::Error;
 use crate::bmfont::BitmapFontBuilder;
 use crate::character;
 use crate::device::{DeviceCatalog, ScreenShape};
-use crate::export::{OutputExport, export_all, fnt_path, path_for_screen, resource_folder};
+use crate::export::{
+    ExportMode, OutputExport, export_all, fnt_path, path_for_screen, resource_folder,
+};
 use crate::fonts_xml::resource_id;
 use crate::project::new_project;
 use crate::sbf::{
@@ -660,6 +662,11 @@ impl FontSet {
 
     /// Builds every font and writes it to its outputs, for its design screen and every other.
     pub fn export(&self) -> Result<Vec<SetFontExport>, FontSetError> {
+        self.export_with(ExportMode::Write)
+    }
+
+    /// Builds every font like [`Self::export`], or in a check only finds what would change.
+    pub fn export_with(&self, mode: ExportMode) -> Result<Vec<SetFontExport>, FontSetError> {
         if !self.problems.is_empty() {
             return Err(invalid(self.problems.join("\n")));
         }
@@ -682,7 +689,7 @@ impl FontSet {
                     .build()
                     .map_err(|error| failed(&error))?;
                 warnings.extend(font.warnings.iter().cloned());
-                let outputs = export_all(&font, project, &project.export_outputs)
+                let outputs = export_all(&font, project, &project.export_outputs, mode)
                     .map_err(|error| failed(&error))?;
 
                 Ok(SetFontExport {

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use glyphsmith_core::device::{DeviceCatalog, DeviceSource};
-use glyphsmith_core::export::{self, Export, OutputExport};
+use glyphsmith_core::export::{self, Export, ExportMode, OutputExport};
 use glyphsmith_core::font_set::{FontSet, import, output_id};
 use glyphsmith_core::screen_scale::reference_screen;
 
@@ -20,7 +20,12 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Build every font of a project, for every screen it lists.
-    Build { project: PathBuf },
+    Build {
+        project: PathBuf,
+        /// Write nothing and fail when the built fonts on disk are out of date, as in CI.
+        #[arg(long)]
+        check: bool,
+    },
     /// List a project's fonts, the ids they're loaded under and the screens they're built for.
     Info { project: PathBuf },
     /// Make a project with a font for each snowb `.sbf` or BMFont `.fnt` file.
@@ -58,6 +63,35 @@ fn build(path: &Path) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Builds without writing and fails when any file on disk differs from what a build writes.
+fn check(path: &Path) -> Result<()> {
+    let mut out_of_date = Vec::new();
+
+    for font in read(path)?.export_with(ExportMode::Check)? {
+        for output in &font.outputs {
+            let exports = std::iter::once(&output.export)
+                .chain(output.screens.iter().map(|screen| &screen.export));
+            out_of_date.extend(exports.flat_map(|export| export.written.iter().cloned()));
+        }
+    }
+
+    out_of_date.sort();
+    out_of_date.dedup();
+
+    for path in &out_of_date {
+        println!("out of date: {}", path.display());
+    }
+
+    match out_of_date.len() {
+        0 => {
+            println!("every font is up to date");
+
+            Ok(())
+        }
+        count => bail!("{count} files are out of date, run gsmith build to update them"),
+    }
 }
 
 fn info(path: &Path) -> Result<()> {
@@ -142,7 +176,14 @@ fn print_written(paths: &[PathBuf]) {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Build { project } => build(&project),
+        Command::Build {
+            project,
+            check: false,
+        } => build(&project),
+        Command::Build {
+            project,
+            check: true,
+        } => check(&project),
         Command::Info { project } => info(&project),
         Command::Import { files, output } => import(&files, &output),
         Command::Export { project, output } => export_snowb(&project, &output),

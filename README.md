@@ -260,6 +260,7 @@ instead if you have unsaved changes.
 
 ```sh
 gsmith build face.toml                      # every font, for every screen
+gsmith build --check face.toml              # fail if built fonts are out of date
 gsmith info face.toml                       # fonts, ids and screens
 gsmith import clock.sbf date.fnt -o face.toml
 gsmith export face.toml -o snowb            # each font as a .sbf
@@ -270,6 +271,10 @@ and says what a project can't hold, like gradients and shadows. A BMFont `.fnt`
 only names its font, which is looked for beside the file and among installed
 fonts, and its characters, size, spacing, line height and baseline carry over.
 Export writes each font at its design size. The studio does both from the File menu.
+
+`build --check` writes nothing and lists the files a build would change, so CI
+can catch a project changed without rebuilding. It renders with the same fonts,
+so use font files in the repository rather than installed fonts there.
 
 A source font that can't be found is listed as missing, and an installed
 sans-serif stands in for it until it's back.
