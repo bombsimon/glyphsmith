@@ -457,7 +457,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
         .inner_margin(Margin::same(SEGMENT_PADDING as i8))
         .show(ui, |ui| {
             // Measured inside the track, so its border and inset never widen the sidebar.
-            let (row, _) = ui.allocate_exact_size(
+            let (row, track) = ui.allocate_exact_size(
                 egui::vec2(ui.available_width(), segment_height),
                 egui::Sense::hover(),
             );
@@ -473,7 +473,8 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
                     (row.left() + index as f32 * (width + GAP) + width).round()
                 };
                 let rect = egui::Rect::from_x_y_ranges(left..=right, row.y_range());
-                let response = ui.interact(rect, ui.scope_id().with(index), egui::Sense::click());
+                // From the track's own id, as controls in the same scope would share the scope's.
+                let response = ui.interact(rect, track.id.with(index), egui::Sense::click());
                 let selected = *value == *option;
                 let visuals = ui.visuals();
                 let fill = if selected {
