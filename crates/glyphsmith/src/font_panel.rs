@@ -23,6 +23,8 @@ use crate::theme::{self, SettingAction, SettingState};
 
 /// snowb's stroke placements, in the order it numbers them.
 const STROKE_MODES: [(i32, &str); 3] = [(0, "Outside"), (1, "Center"), (2, "Inside")];
+/// How a stroke turns corners, by the names canvas and snowb give them.
+const STROKE_JOINS: [(&str, &str); 3] = [("round", "Round"), ("miter", "Sharp"), ("bevel", "Cut")];
 /// Whether a page size is the most the page may be or exactly what it is.
 const PAGE_SIZE_MODES: [(bool, &str); 2] = [(false, "Up to"), (true, "Exactly")];
 /// The page size offered when one is first set, a common texture size for game engines.
@@ -648,6 +650,20 @@ impl FontPanel {
         theme::property_row(ui, "", |ui| {
             ui.add_enabled_ui(style.use_stroke, |ui| {
                 changed |= theme::segmented(ui, &mut stroke.stroke_type, &STROKE_MODES);
+            });
+        });
+        theme::property_row(ui, "Corners", |ui| {
+            ui.add_enabled_ui(style.use_stroke, |ui| {
+                let mut join = STROKE_JOINS
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .find(|name| *name == stroke.line_join)
+                    .unwrap_or("round");
+
+                if theme::segmented(ui, &mut join, &STROKE_JOINS) {
+                    stroke.line_join = join.to_owned();
+                    changed = true;
+                }
             });
         });
         theme::caption(ui, "Colours set brightness. Devices tint the font.");

@@ -42,6 +42,9 @@ const OWN_KEYS: [&str; 3] = ["extends", "screens", "outputs"];
 
 /// snowb's stroke placements, in the order it numbers them.
 const STROKE_PLACEMENTS: [&str; 3] = ["outside", "center", "inside"];
+/// How a stroke turns corners, named as canvas names them. Caps never show, as outlines are
+/// closed.
+const STROKE_JOINS: [&str; 3] = ["round", "miter", "bevel"];
 
 #[derive(Debug, Error)]
 pub enum FontSetError {
@@ -201,6 +204,8 @@ struct StrokeSettings {
     width: i32,
     #[serde(default)]
     placement: Option<String>,
+    #[serde(default)]
+    join: Option<String>,
 }
 
 fn trims() -> bool {
@@ -1097,11 +1102,20 @@ impl StrokeSettings {
                 ))
             })?;
 
+        let join = self.join.as_deref().unwrap_or("round");
+
+        if !STROKE_JOINS.contains(&join) {
+            return Err(invalid(format!(
+                "{field}.join is {join}, expected one of {}",
+                STROKE_JOINS.join(", ")
+            )));
+        }
+
         Ok(Fill {
             color: self.color.clone().unwrap_or_else(|| "#ffffff".to_owned()),
             width: self.width,
             line_cap: "round".to_owned(),
-            line_join: "round".to_owned(),
+            line_join: join.to_owned(),
             stroke_type: stroke_type as i32,
             ..Default::default()
         })
@@ -2327,6 +2341,13 @@ fn settings_table(project: &Project, folder: &Path) -> toml::Table {
                 "placement".to_owned(),
                 toml::Value::String(placement.to_owned()),
             );
+
+            if STROKE_JOINS[1..].contains(&stroke.line_join.as_str()) {
+                settings.insert(
+                    "join".to_owned(),
+                    toml::Value::String(stroke.line_join.clone()),
+                );
+            }
             table.insert("stroke".to_owned(), toml::Value::Table(settings));
         }
     }
@@ -2718,6 +2739,13 @@ outputs = ["date", { file = "date_large", id = "Big" }]
         assert!(export_error(&no_fallback).contains("nothing writes date_small.fnt"));
         assert!(message(&looped).contains("loop"));
         assert!(message(&SET.replace("size = 17", "sise = 17")).contains("sise"));
+        assert!(
+            message(
+                "output = \"out\"\n[fonts.time]\ntext = \"0\"\nsize = 20\n\
+                     stroke = { width = 2, join = \"sharp\" }\n"
+            )
+            .contains("stroke.join is sharp, expected one of round, miter, bevel")
+        );
     }
 
     #[test]
@@ -2881,7 +2909,7 @@ outputs = ["date", { file = "date_large", id = "Big" }]
     #[test]
     fn keeps_every_setting_the_studio_edits() {
         type Edit = fn(&mut Project);
-        let edits: [(&str, Edit); 16] = [
+        let edits: [(&str, Edit); 17] = [
             ("text", |project| project.text.push('9')),
             ("size", |project| project.font_mut().size = 30),
             ("line height", |project| {
@@ -2910,6 +2938,17 @@ outputs = ["date", { file = "date_large", id = "Big" }]
                     width: 2,
                     line_cap: "round".to_owned(),
                     line_join: "round".to_owned(),
+                    ..Default::default()
+                });
+            }),
+            ("stroke join", |project| {
+                let style = project.style.get_or_insert_default();
+                style.use_stroke = true;
+                style.stroke = Some(Fill {
+                    color: "#000000".to_owned(),
+                    width: 3,
+                    line_cap: "round".to_owned(),
+                    line_join: "miter".to_owned(),
                     ..Default::default()
                 });
             }),
