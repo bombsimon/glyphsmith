@@ -19,7 +19,7 @@ use crate::render::{
     Cell, GlyphRenderer, GlyphStyle, RenderedGlyph, ShadowStyle, StrokeMode, StrokeStyle,
     VerticalMetrics, apply_variations, face_name,
 };
-use crate::sbf::{Fill, FontResource, Layout, Metric, Project, Style};
+use crate::sbf::{Fill, FontResource, Layout, Metric, Project, Shadow, Style};
 use crate::target::{ExportTarget, ONE_BIT_THRESHOLD};
 
 /// snowb's fill type for a single colour, the others being gradients and patterns.
@@ -382,7 +382,19 @@ impl<'a> BitmapFontBuilder<'a> {
             sharpness: font.sharp as f32,
             fill: Self::fill_color(style.fill.as_ref(), "fill", &mut warnings),
             stroke: Self::stroke_style(style, &mut warnings),
-            shadow: Self::shadow_style(style, &mut warnings),
+            shadow: Self::shadow_style(
+                style.shadow.as_ref().filter(|_| style.use_shadow),
+                "shadow",
+                &mut warnings,
+            ),
+            inner_shadow: Self::shadow_style(
+                style
+                    .inner_shadow
+                    .as_ref()
+                    .filter(|_| style.use_inner_shadow),
+                "inner shadow",
+                &mut warnings,
+            ),
         };
 
         if style.use_shadow || style.use_inner_shadow {
@@ -693,11 +705,15 @@ impl<'a> BitmapFontBuilder<'a> {
         })
     }
 
-    fn shadow_style(style: &Style, warnings: &mut Vec<String>) -> Option<ShadowStyle> {
-        let shadow = style.shadow.as_ref().filter(|_| style.use_shadow)?;
+    fn shadow_style(
+        shadow: Option<&Shadow>,
+        name: &str,
+        warnings: &mut Vec<String>,
+    ) -> Option<ShadowStyle> {
+        let shadow = shadow?;
         let color = parse_css_color(&shadow.color).unwrap_or_else(|| {
             warnings.push(format!(
-                "unknown shadow colour {:?}, using black",
+                "unknown {name} colour {:?}, using black",
                 shadow.color
             ));
 

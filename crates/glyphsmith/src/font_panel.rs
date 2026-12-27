@@ -29,6 +29,14 @@ const STROKE_JOINS: [(&str, &str); 3] = [("round", "Round"), ("miter", "Sharp"),
 const PAGE_SIZE_MODES: [(bool, &str); 2] = [(false, "Up to"), (true, "Exactly")];
 /// The page size offered when one is first set, a common texture size for game engines.
 const DEFAULT_PAGE_SIZE: i32 = 256;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShadowKind {
+    /// Beneath the glyph.
+    Outer,
+    /// Inside the fill.
+    Inner,
+}
+
 /// The brightest channel below which a shadow is too dark to see on a font page.
 const DARK_SHADOW: u8 = 48;
 const LIST_ROW_HEIGHT: f32 = 24.0;
@@ -675,16 +683,48 @@ impl FontPanel {
 
         origins.act("stroke", action);
         origins.record("stroke", changed);
-        Self::shadow(ui, style, origins);
+        Self::shadow(
+            ui,
+            ShadowKind::Outer,
+            &mut style.use_shadow,
+            &mut style.shadow,
+            origins,
+        );
+        Self::shadow(
+            ui,
+            ShadowKind::Inner,
+            &mut style.use_inner_shadow,
+            &mut style.inner_shadow,
+            origins,
+        );
         theme::caption(ui, "Colours set brightness. Devices tint the font.");
     }
 
-    /// A blurred copy beneath each glyph, which only shows as far as its colour is bright.
-    fn shadow(ui: &mut Ui, style: &mut sbf::Style, origins: &mut Origins) {
-        let mut shadow = style.shadow.clone().unwrap_or_else(Self::default_shadow);
+    /// A blurred shadow beneath or inside each glyph, which only shows as far as its colour
+    /// is bright.
+    fn shadow(
+        ui: &mut Ui,
+        kind: ShadowKind,
+        enabled: &mut bool,
+        stored: &mut Option<sbf::Shadow>,
+        origins: &mut Origins,
+    ) {
+        let (label, key, hint) = match kind {
+            ShadowKind::Outer => (
+                "Shadow",
+                "shadow",
+                "Draw a blurred copy beneath every glyph",
+            ),
+            ShadowKind::Inner => (
+                "Inner shadow",
+                "inner_shadow",
+                "Shade the inside of every glyph, as if cut out of the page",
+            ),
+        };
+        let mut shadow = stored.clone().unwrap_or_else(|| Self::default_shadow(kind));
         let mut changed = false;
-        let (_, action) = theme::setting_row(ui, "Shadow", &origins.state("shadow"), |ui| {
-            ui.add_enabled_ui(style.use_shadow, |ui| {
+        let (_, action) = theme::setting_row(ui, label, &origins.state(key), |ui| {
+            ui.add_enabled_ui(*enabled, |ui| {
                 let mut color = color_from_css(&shadow.color);
 
                 if color_field::color_field(ui, &mut color).changed() {
@@ -702,13 +742,11 @@ impl FontPanel {
             });
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                changed |= theme::toggle(ui, &mut style.use_shadow)
-                    .on_hover_text("Draw a blurred copy beneath every glyph")
-                    .changed();
+                changed |= theme::toggle(ui, enabled).on_hover_text(hint).changed();
             });
         });
         theme::property_row(ui, "", |ui| {
-            ui.add_enabled_ui(style.use_shadow, |ui| {
+            ui.add_enabled_ui(*enabled, |ui| {
                 changed |= theme::pixel_input(
                     ui,
                     &mut shadow.offset_x,
@@ -726,19 +764,23 @@ impl FontPanel {
 
         let color = color_from_css(&shadow.color);
 
-        if style.use_shadow && color.r().max(color.g()).max(color.b()) < DARK_SHADOW {
+        // Beneath a glyph a dark shadow adds no brightness, but inside one it darkens the fill.
+        if kind == ShadowKind::Outer
+            && *enabled
+            && color.r().max(color.g()).max(color.b()) < DARK_SHADOW
+        {
             theme::caption(
                 ui,
                 "A dark shadow barely shows, as the font keeps only brightness.",
             );
         }
 
-        if changed && style.shadow.as_ref() != Some(&shadow) {
-            style.shadow = Some(shadow);
+        if changed && stored.as_ref() != Some(&shadow) {
+            *stored = Some(shadow);
         }
 
-        origins.act("shadow", action);
-        origins.record("shadow", changed);
+        origins.act(key, action);
+        origins.record(key, changed);
     }
 
     /// The page packs as small as it goes, unless it's limited to a size or made exactly that.
@@ -887,10 +929,16 @@ impl FontPanel {
         }
     }
 
-    /// Grey rather than black, since a font page keeps only brightness and black adds none.
-    fn default_shadow() -> sbf::Shadow {
+    /// Grey beneath, since a font page keeps only brightness and black adds none there, and
+    /// black inside, where it darkens the fill.
+    fn default_shadow(kind: ShadowKind) -> sbf::Shadow {
+        let gray = match kind {
+            ShadowKind::Outer => 128,
+            ShadowKind::Inner => 0,
+        };
+
         sbf::Shadow {
-            color: color_to_css(egui::Color32::from_gray(128)),
+            color: color_to_css(egui::Color32::from_gray(gray)),
             blur: 4,
             offset_x: 2,
             offset_y: 2,

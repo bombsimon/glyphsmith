@@ -88,6 +88,8 @@ pub struct GlyphStyle {
     pub fill: Color,
     pub stroke: Option<StrokeStyle>,
     pub shadow: Option<ShadowStyle>,
+    /// A shadow cast inside the fill, as if the glyph were cut out of a surface.
+    pub inner_shadow: Option<ShadowStyle>,
 }
 
 /// A blurred copy of the glyph drawn beneath it, like a canvas shadow.
@@ -108,32 +110,8 @@ impl ShadowStyle {
 
     /// Draws the shadow of everything on `pixmap` beneath it.
     fn apply(&self, pixmap: &mut Pixmap) {
-        let (width, height) = (pixmap.width() as usize, pixmap.height() as usize);
-        let alpha: Vec<f32> = pixmap
-            .pixels()
-            .iter()
-            .map(|pixel| f32::from(pixel.alpha()) / 255.0)
-            .collect();
-        let blurred = gaussian_blur(&alpha, width, height, self.blur / 2.0);
-        let mut shadow =
-            Pixmap::new(pixmap.width(), pixmap.height()).expect("shadow matches the glyph bitmap");
-
-        for (index, pixel) in shadow.pixels_mut().iter_mut().enumerate() {
-            let (x, y) = ((index % width) as i32, (index / width) as i32);
-            let (source_x, source_y) = (x - self.offset_x, y - self.offset_y);
-            let inside =
-                (0..width as i32).contains(&source_x) && (0..height as i32).contains(&source_y);
-
-            if !inside {
-                continue;
-            }
-
-            let coverage = blurred[source_y as usize * width + source_x as usize];
-            let mut color = self.color;
-            color.apply_opacity(coverage);
-            *pixel = color.premultiply().to_color_u8();
-        }
-
+        let blurred = self.blurred_alpha(pixmap);
+        let mut shadow = self.layer(pixmap, |x, y| self.offset_sample(&blurred, pixmap, x, y));
         shadow.draw_pixmap(
             0,
             0,
@@ -143,6 +121,69 @@ impl ShadowStyle {
             None,
         );
         *pixmap = shadow;
+    }
+
+    /// Casts the shadow of everything outside the ink onto the ink, as snowb does with an
+    /// inverted mask clipped to the glyph.
+    fn apply_inside(&self, pixmap: &mut Pixmap) {
+        let blurred = self.blurred_alpha(pixmap);
+        let width = pixmap.width() as usize;
+        let alpha = |x: usize, y: usize| f32::from(pixmap.pixels()[y * width + x].alpha()) / 255.0;
+        let shadow = self.layer(pixmap, |x, y| {
+            (1.0 - self.offset_sample(&blurred, pixmap, x, y)) * alpha(x, y)
+        });
+        pixmap.draw_pixmap(
+            0,
+            0,
+            shadow.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+    }
+
+    fn blurred_alpha(&self, pixmap: &Pixmap) -> Vec<f32> {
+        let alpha: Vec<f32> = pixmap
+            .pixels()
+            .iter()
+            .map(|pixel| f32::from(pixel.alpha()) / 255.0)
+            .collect();
+
+        gaussian_blur(
+            &alpha,
+            pixmap.width() as usize,
+            pixmap.height() as usize,
+            self.blur / 2.0,
+        )
+    }
+
+    /// The value the shadow carries to a pixel from where it was cast, or 0 from outside.
+    fn offset_sample(&self, values: &[f32], pixmap: &Pixmap, x: usize, y: usize) -> f32 {
+        let source_x = x as i32 - self.offset_x;
+        let source_y = y as i32 - self.offset_y;
+        let inside = (0..pixmap.width() as i32).contains(&source_x)
+            && (0..pixmap.height() as i32).contains(&source_y);
+
+        if inside {
+            values[source_y as usize * pixmap.width() as usize + source_x as usize]
+        } else {
+            0.0
+        }
+    }
+
+    /// A bitmap the size of `like` in the shadow's colour, as opaque as `coverage` says.
+    fn layer(&self, like: &Pixmap, coverage: impl Fn(usize, usize) -> f32) -> Pixmap {
+        let width = like.width() as usize;
+        let mut layer =
+            Pixmap::new(like.width(), like.height()).expect("shadow matches the glyph bitmap");
+
+        for (index, pixel) in layer.pixels_mut().iter_mut().enumerate() {
+            let mut color = self.color;
+            color.apply_opacity(coverage(index % width, index / width));
+            *pixel = color.premultiply().to_color_u8();
+        }
+
+        layer
     }
 }
 
@@ -502,7 +543,7 @@ impl<'a> GlyphRenderer<'a> {
         let translate_y = margin - top;
         let mut pixmap =
             Pixmap::new(width.max(1), height.max(1)).expect("glyph bitmap dimensions are positive");
-        self.draw(
+        self.draw_with_inner_shadow(
             &mut pixmap,
             path,
             Transform::from_translate(translate_x, translate_y),
@@ -534,6 +575,52 @@ impl<'a> GlyphRenderer<'a> {
             y_offset: ink_top as i32 - translate_y as i32,
             advance,
         }
+    }
+
+    /// Draws the glyph with its inner shadow on the fill and, like snowb, the stroke on top
+    /// with the fill cut out of it.
+    fn draw_with_inner_shadow(&self, pixmap: &mut Pixmap, path: &Path, transform: Transform) {
+        let Some(inner_shadow) = &self.style.inner_shadow else {
+            self.draw(pixmap, path, transform);
+
+            return;
+        };
+
+        if self.style.stroke.is_none() {
+            self.draw(pixmap, path, transform);
+            inner_shadow.apply_inside(pixmap);
+
+            return;
+        }
+
+        let mut shadowed =
+            Pixmap::new(pixmap.width(), pixmap.height()).expect("matches the glyph bitmap");
+        let fill_paint = Self::solid_paint(self.style.fill);
+        shadowed.fill_path(path, &fill_paint, FillRule::Winding, transform, None);
+        self.draw(pixmap, path, transform);
+
+        for (pixel, fill) in pixmap.pixels_mut().iter_mut().zip(shadowed.pixels()) {
+            let kept = 255 - u32::from(fill.alpha());
+            let scale = |channel: u8| ((u32::from(channel) * kept + 127) / 255) as u8;
+            *pixel = PremultipliedColorU8::from_rgba(
+                scale(pixel.red()),
+                scale(pixel.green()),
+                scale(pixel.blue()),
+                scale(pixel.alpha()),
+            )
+            .expect("scaling every channel alike keeps colour within alpha");
+        }
+
+        inner_shadow.apply_inside(&mut shadowed);
+        shadowed.draw_pixmap(
+            0,
+            0,
+            pixmap.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+        *pixmap = shadowed;
     }
 
     /// Draws fill and stroke in the same order as snowb's canvas rendering.
@@ -775,6 +862,7 @@ mod tests {
             fill: Color::WHITE,
             stroke: None,
             shadow: None,
+            inner_shadow: None,
         }
     }
 
@@ -860,6 +948,68 @@ mod tests {
         assert!(soft.width > hard.width && soft.x_offset < hard.x_offset);
         // A black shadow adds no brightness, which is all a font page keeps.
         assert_eq!(render(shadowed(Color::BLACK, 8.0), '1', None), plain);
+    }
+
+    #[test]
+    fn casts_an_inner_shadow_on_the_fill_beneath_the_stroke() {
+        let inner = Some(ShadowStyle {
+            color: Color::BLACK,
+            blur: 0.0,
+            offset_x: 4,
+            offset_y: 4,
+        });
+        let plain = render(plain_style(), '1', None);
+        let shadowed = render(
+            GlyphStyle {
+                inner_shadow: inner,
+                ..plain_style()
+            },
+            '1',
+            None,
+        );
+        let stroked = render(
+            outer_stroke(Color::from_rgba8(128, 128, 128, 255)),
+            '1',
+            None,
+        );
+        let stroked_shadowed = render(
+            GlyphStyle {
+                inner_shadow: inner,
+                ..outer_stroke(Color::from_rgba8(128, 128, 128, 255))
+            },
+            '1',
+            None,
+        );
+        let total = |glyph: &RenderedGlyph| {
+            glyph
+                .coverage
+                .iter()
+                .map(|&value| u32::from(value))
+                .sum::<u32>()
+        };
+        let top_row = |glyph: &RenderedGlyph| glyph.coverage[..glyph.width as usize].to_vec();
+
+        assert_eq!(
+            (
+                shadowed.width,
+                shadowed.height,
+                shadowed.x_offset,
+                shadowed.y_offset
+            ),
+            (plain.width, plain.height, plain.x_offset, plain.y_offset)
+        );
+        assert!(total(&shadowed) < total(&plain) * 9 / 10);
+        assert!(
+            shadowed
+                .coverage
+                .iter()
+                .zip(&plain.coverage)
+                .all(|(shadowed, plain)| shadowed <= plain)
+        );
+        assert!(shadowed.coverage.contains(&255));
+        // The outer stroke rings the fill and stays as it was over the shadow.
+        assert_eq!(top_row(&stroked_shadowed), top_row(&stroked));
+        assert!(total(&stroked_shadowed) < total(&stroked));
     }
 
     #[test]

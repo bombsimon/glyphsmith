@@ -105,7 +105,6 @@ fn unsupported(project: &Project) -> Vec<&'static str> {
                 .any(|fill| fill.r#type != crate::bmfont::SOLID_FILL),
             "gradient and pattern fills",
         ),
-        (style.use_inner_shadow, "inner shadow"),
         (layout.page > 1, "several pages"),
         (
             style.render.as_ref().is_some_and(|render| render.mode != 0),
@@ -157,7 +156,7 @@ mod tests {
     fn makes_a_font_of_each_file_and_says_what_it_left_out() {
         let folder = tempfile::tempdir().unwrap();
         let mut project = sample_project();
-        project.style.get_or_insert_default().use_inner_shadow = true;
+        project.glyph_images.push(sbf::GlyphImage::default());
         let layout = project.layout.get_or_insert_default();
         layout.auto = false;
         layout.width = 300;
@@ -183,7 +182,7 @@ mod tests {
         fs::write(&path, &imported.text).unwrap();
         let set = FontSet::read(&path, &DeviceCatalog::default()).unwrap();
 
-        assert_eq!(imported.dropped, ["Big Clock.sbf: inner shadow"]);
+        assert_eq!(imported.dropped, ["Big Clock.sbf: glyph images"]);
         assert!(
             imported
                 .text
