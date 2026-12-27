@@ -8,6 +8,7 @@ pub mod font_set;
 pub mod fonts_xml;
 pub mod glyph_settings;
 pub mod installed_fonts;
+pub mod kerning;
 pub mod pack;
 pub mod paths;
 pub mod playdate;

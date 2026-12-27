@@ -30,6 +30,7 @@ from saved settings.
     exporting `.sbf`
   - `sbf`: the format and legacy upgrades
   - `render`, `pack`, `bmfont`: rasterising, packing and BMFont export
+  - `kerning`: the font's own kerning pairs
   - `target`, `playdate`: export targets and the Playdate font format
   - `export`: writing fonts, and the folders other screen sizes go in
   - `project`: defaults for new projects
@@ -175,7 +176,8 @@ and italic, and is listed as missing when neither has it. The characters,
 padding, spacing and outline carry over. A positive BMFont size is the cell
 height, so it becomes an em size through the font's Windows metrics, and the
 line height and baseline are kept so text stays where the face put it.
-Kerning and binary `.fnt` files aren't read.
+The file's kerning pairs and binary `.fnt` files aren't read, though fonts
+built for BMFont or Playdate get kerning from the font again.
 
 The studio imports into an unsaved project. Embedded fonts wait in a
 temporary folder until the first save copies them next to the project.
@@ -236,6 +238,12 @@ Advances are measured unhinted and rounded up, like snowb. The line height is
 `round(size × lineHeight)` and the base is the rounded `hhea` ascender, as
 snowb exports them.
 
+Kerning comes from the font: GPOS pair adjustments under the `kern` feature,
+or the older `kern` table when there's no GPOS kerning. A pair is kept when
+both characters are drawn from the same font and neither is patched in from
+another, and its amount is rounded to whole pixels. The preview lays text out
+with it, so it matches what's exported.
+
 ## Targets
 
 ### Garmin Connect IQ
@@ -250,6 +258,8 @@ snowb exports them.
   first font's advances and line metrics, drawn underneath.
 - Padding is only needed for GPU texture filtering, which the watch doesn't
   do, so 0 is fine.
+- No kerning pairs are written. It isn't documented whether the watch
+  applies them, so leaving them out keeps the preview true to the device.
 - One reference resolution, scaled to every size the project lists under
   `exportScreens` (field 1001 on `Project`). Each size goes into a folder
   named the way Connect IQ qualifies a resource folder by shape and size,
@@ -269,14 +279,16 @@ snowb exports them.
 ### BMFont
 
 The same `.fnt` and page, but white glyphs on a transparent page with
-coverage in alpha, which is what game engines expect.
+coverage in alpha, which is what game engines expect. The font's kerning is
+written as `kerning` lines.
 
 ### Playdate
 
 - Coverage is reduced to 1 bit: at least half covered becomes black ink, the
   rest stays transparent.
 - `name.fnt` lists each glyph as `space`, `U+xxxx` for unprintable
-  characters, or itself, followed by its advance.
+  characters, or itself, followed by its advance. Kerning pairs follow as
+  their two characters and the amount, for characters written as themselves.
 - `name-table-W-H.png` holds one glyph per cell, 16 cells to a row, in the
   `.fnt`'s order. A cell spans the widest advance or ink and the full line,
   and each glyph sits at its offset from the pen position. Ink outside its

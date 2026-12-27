@@ -297,6 +297,16 @@ impl<'a> GlyphRenderer<'a> {
         }
     }
 
+    /// The font a character is drawn from when no glyph source patches it in, by its place
+    /// among the faces, with its glyph there.
+    pub fn font_glyph(&self, letter: char) -> Option<(usize, GlyphId)> {
+        self.faces.iter().enumerate().find_map(|(index, face)| {
+            face.glyph_index(letter)
+                .filter(|glyph| glyph.0 != 0)
+                .map(|glyph| (index, glyph))
+        })
+    }
+
     /// The first font with a real glyph for `letter`, rather than its missing glyph box.
     fn fallback_glyph(&self, letter: char) -> Result<(&Face<'a>, GlyphId), RenderError> {
         self.faces

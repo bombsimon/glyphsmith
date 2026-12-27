@@ -52,6 +52,8 @@ Try the [examples] to see it in action.
 A project names its target with `target = "connect-iq"`, `"bmfont"` or
 `"playdate"`, and Connect IQ when it doesn't. The studio sets it in Project
 Settings. BMFont is the one for game engines, which load the page and tint it.
+BMFont and Playdate fonts carry the font's own kerning. Connect IQ fonts
+don't, since it isn't known whether watches apply it.
 
 ## Installing
 

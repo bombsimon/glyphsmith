@@ -7,10 +7,11 @@ use std::fmt::Write as _;
 
 use thiserror::Error;
 use tiny_skia::{Color, Pixmap};
-use ttf_parser::Face;
+use ttf_parser::{Face, GlyphId};
 
 use crate::color::parse_css_color;
 use crate::installed_fonts;
+use crate::kerning::Kerning;
 use crate::pack::ShelfPacker;
 use crate::playdate;
 use crate::render::{
@@ -84,6 +85,14 @@ pub struct BitmapGlyph {
     pub x_advance: i32,
 }
 
+/// How much closer, when negative, or further apart `second` sits after `first`, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct KerningPair {
+    pub first: char,
+    pub second: char,
+    pub amount: i32,
+}
+
 /// A glyph positioned by text layout, relative to the top left of the text.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlacedGlyph<'a> {
@@ -112,6 +121,9 @@ pub struct BitmapFont {
     pub page: Page,
     /// Sorted by letter.
     pub glyphs: Vec<BitmapGlyph>,
+    /// The font's own kerning, sorted by pair. Connect IQ fonts have none, since the watch
+    /// isn't known to use it.
+    pub kerning: Vec<KerningPair>,
     /// Settings that were approximated or characters that were skipped.
     pub warnings: Vec<String>,
     pub target: ExportTarget,
@@ -132,38 +144,64 @@ impl BitmapFont {
             .map(|index| &self.glyphs[index])
     }
 
+    /// The kerning between two characters, 0 when the font has none for them.
+    pub fn kerning_between(&self, first: char, second: char) -> i32 {
+        self.kerning
+            .binary_search_by_key(&(first, second), |pair| (pair.first, pair.second))
+            .map_or(0, |index| self.kerning[index].amount)
+    }
+
     /// Lays out text as the watch draws it, skipping characters the font lacks.
     pub fn layout_text(&self, text: &str) -> Vec<PlacedGlyph<'_>> {
         let mut placed = Vec::new();
 
         for (line_index, line) in text.lines().enumerate() {
-            let mut pen_x = 0;
             let line_top = line_index as i32 * self.line_height;
 
-            for glyph in line.chars().filter_map(|letter| self.glyph(letter)) {
+            for (glyph, pen_x) in self.pen_positions(line) {
                 placed.push(PlacedGlyph {
                     glyph,
                     x: pen_x + glyph.x_offset,
                     y: line_top + glyph.y_offset,
                 });
-                pen_x += glyph.x_advance;
             }
         }
 
         placed
     }
 
-    /// The width of the widest line, summing advances like the watch measures text.
+    /// The width of the widest line, summing advances and kerning like the watch measures text.
     pub fn text_width(&self, text: &str) -> i32 {
         text.lines()
             .map(|line| {
-                line.chars()
-                    .filter_map(|letter| self.glyph(letter))
-                    .map(|glyph| glyph.x_advance)
-                    .sum()
+                self.pen_positions(line)
+                    .last()
+                    .map_or(0, |(glyph, pen_x)| pen_x + glyph.x_advance)
             })
             .max()
             .unwrap_or(0)
+    }
+
+    /// Each glyph of a line the font has, with where the pen is when it's drawn.
+    fn pen_positions<'font>(
+        &'font self,
+        line: &str,
+    ) -> impl Iterator<Item = (&'font BitmapGlyph, i32)> {
+        let mut pen_x = 0;
+        let mut previous: Option<&BitmapGlyph> = None;
+
+        line.chars()
+            .filter_map(|letter| self.glyph(letter))
+            .map(move |glyph| {
+                if let Some(previous) = previous {
+                    pen_x +=
+                        previous.x_advance + self.kerning_between(previous.letter, glyph.letter);
+                }
+
+                previous = Some(glyph);
+
+                (glyph, pen_x)
+            })
     }
 
     pub fn text_height(&self, text: &str) -> i32 {
@@ -244,6 +282,19 @@ impl BitmapFont {
                 glyph.x_advance
             )
             .unwrap();
+        }
+
+        if !self.kerning.is_empty() {
+            writeln!(text, "kernings count={}", self.kerning.len()).unwrap();
+
+            for pair in &self.kerning {
+                writeln!(
+                    text,
+                    "kerning first={} second={} amount={}",
+                    pair.first as u32, pair.second as u32, pair.amount
+                )
+                .unwrap();
+            }
         }
 
         text
@@ -366,6 +417,17 @@ impl<'a> BitmapFontBuilder<'a> {
             return Err(BuildError::NoCharacters);
         }
 
+        let kerning = if target == ExportTarget::ConnectIq {
+            Vec::new()
+        } else {
+            let unpatched = self.project.characters().filter(|letter| {
+                self.project
+                    .glyph(*letter)
+                    .is_none_or(|glyph| glyph.source.is_none())
+            });
+            Self::kerning(&faces, &renderer, unpatched, size)
+        };
+
         let inked: Vec<usize> = (0..entries.len())
             .filter(|index| !entries[*index].glyph.is_empty())
             .collect();
@@ -406,6 +468,7 @@ impl<'a> BitmapFontBuilder<'a> {
                 .clamp(0, line_height.max(0)),
             page: Self::page(&entries, padding, atlas.width, atlas.height, target),
             glyphs,
+            kerning,
             warnings,
             target,
         })
@@ -413,6 +476,45 @@ impl<'a> BitmapFontBuilder<'a> {
 
     /// The font's bytes, or an installed font's when it couldn't be loaded, so the project
     /// still builds.
+    /// The kerning the fonts define between characters drawn from the same one, in pixels.
+    fn kerning(
+        faces: &[Face],
+        renderer: &GlyphRenderer,
+        letters: impl Iterator<Item = char>,
+        size: f32,
+    ) -> Vec<KerningPair> {
+        let kernings: Vec<Kerning> = faces.iter().map(Kerning::new).collect();
+        let glyphs: Vec<(char, usize, GlyphId)> = letters
+            .filter_map(|letter| {
+                let (face, glyph) = renderer.font_glyph(letter)?;
+
+                Some((letter, face, glyph))
+            })
+            .collect();
+        let mut pairs = Vec::new();
+
+        for (first, face, first_glyph) in &glyphs {
+            let scale = size / faces[*face].units_per_em() as f32;
+
+            for (second, _, second_glyph) in glyphs.iter().filter(|glyph| glyph.1 == *face) {
+                let units = kernings[*face].amount(*first_glyph, *second_glyph);
+                let amount = (units as f32 * scale).round() as i32;
+
+                if amount != 0 {
+                    pairs.push(KerningPair {
+                        first: *first,
+                        second: *second,
+                        amount,
+                    });
+                }
+            }
+        }
+
+        pairs.sort();
+
+        pairs
+    }
+
     fn font_data<'f>(
         resource: &'f FontResource,
         stand_in: Option<&'f FontResource>,
@@ -686,6 +788,47 @@ mod tests {
                 .iter()
                 .all(|value| matches!(value, 0 | 255))
         );
+    }
+
+    #[test]
+    fn kerns_text_and_writes_the_pairs_for_its_target() {
+        let mut project = sample_project();
+        ExportTarget::Bmfont.set_on(&mut project);
+        let mut font = BitmapFontBuilder::new(&project).build().unwrap();
+        font.kerning = vec![KerningPair {
+            first: '1',
+            second: '2',
+            amount: -3,
+        }];
+        let (one, two) = (*font.glyph('1').unwrap(), *font.glyph('2').unwrap());
+
+        let placed = font.layout_text("121");
+
+        assert_eq!(placed[1].x, one.x_advance - 3 + two.x_offset);
+        assert_eq!(
+            placed[2].x,
+            one.x_advance - 3 + two.x_advance + one.x_offset
+        );
+        assert_eq!(font.text_width("12"), one.x_advance - 3 + two.x_advance);
+        assert!(
+            font.fnt_text("comic.png")
+                .ends_with("kernings count=1\nkerning first=49 second=50 amount=-3\n")
+        );
+
+        font.target = ExportTarget::Playdate;
+        let files = font.files("comic").unwrap();
+        let playdate = String::from_utf8(files[0].contents.clone()).unwrap();
+
+        assert!(playdate.ends_with("\n12\t-3\n"), "{playdate}");
+    }
+
+    #[test]
+    fn leaves_kerning_out_of_connect_iq_fonts() {
+        let font = BitmapFontBuilder::new(&sample_project()).build().unwrap();
+
+        assert_eq!(font.target, ExportTarget::ConnectIq);
+        assert!(font.kerning.is_empty());
+        assert!(!font.fnt_text("comic.png").contains("kerning"));
     }
 
     #[test]
