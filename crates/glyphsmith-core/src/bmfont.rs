@@ -13,7 +13,7 @@ use ttf_parser::{Face, GlyphId};
 use crate::color::parse_css_color;
 use crate::installed_fonts;
 use crate::kerning::Kerning;
-use crate::pack::{PackedAtlas, ShelfPacker};
+use crate::pack::{self, PackedAtlas, ShelfPacker};
 use crate::playdate;
 use crate::render::{
     GlyphRenderer, GlyphStyle, RenderedGlyph, StrokeMode, StrokeStyle, VerticalMetrics,
@@ -556,13 +556,16 @@ impl<'a> BitmapFontBuilder<'a> {
             .collect()
     }
 
-    /// Packs the glyphs onto the smallest page, or within the page size the layout sets, and
-    /// at exactly that size when it's fixed.
+    /// Packs the glyphs onto the smallest page, or in a grid, within the page size the layout
+    /// sets and at exactly that size when it's fixed.
     fn pack(sizes: &[(u32, u32)], layout: &Layout) -> Result<PackedAtlas, BuildError> {
-        let packer = ShelfPacker {
-            spacing: layout.spacing.max(0) as u32,
+        let spacing = layout.spacing.max(0) as u32;
+        let packer = ShelfPacker { spacing };
+        let atlas = if layout.ordered_grid {
+            pack::grid(sizes, layout.columns.max(1) as u32, spacing)
+        } else {
+            packer.pack(sizes)
         };
-        let atlas = packer.pack(sizes);
 
         if layout.auto {
             return Ok(atlas);
@@ -570,8 +573,9 @@ impl<'a> BitmapFontBuilder<'a> {
 
         let (width, height) = (layout.width.max(1) as u32, layout.height.max(1) as u32);
         let fits = |atlas: &PackedAtlas| atlas.width <= width && atlas.height <= height;
-        // A square page is the smallest, and filling rows up to the width fits the most.
-        let mut atlas = if fits(&atlas) {
+        // A square page is the smallest, and filling rows up to the width fits the most. A
+        // grid keeps its columns.
+        let mut atlas = if fits(&atlas) || layout.ordered_grid {
             atlas
         } else {
             packer.pack_in_rows(sizes, width)
@@ -720,6 +724,8 @@ impl<'a> BitmapFontBuilder<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
     use crate::sbf::GlyphSource;
     use crate::test_support::sample_project;
@@ -997,6 +1003,27 @@ mod tests {
                 height: 8
             })
         ));
+    }
+
+    #[test]
+    fn lays_glyphs_out_in_a_grid_in_their_order() {
+        let mut project = sample_project();
+        let layout = project.layout.get_or_insert_default();
+        layout.ordered_grid = true;
+        layout.columns = 4;
+
+        let font = BitmapFontBuilder::new(&project).build().unwrap();
+        let inked: Vec<&BitmapGlyph> = project
+            .characters()
+            .filter_map(|letter| font.glyph(letter))
+            .filter(|glyph| glyph.width > 0)
+            .collect();
+        let rows: BTreeSet<u32> = inked.iter().map(|glyph| glyph.y).collect();
+
+        assert_eq!(rows.len(), inked.len().div_ceil(4));
+        assert!(inked[0].x < inked[1].x && inked[1].x < inked[2].x);
+        assert_eq!(inked[4].x, inked[0].x);
+        assert!(inked[4].y > inked[0].y);
     }
 
     #[test]

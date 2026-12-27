@@ -107,7 +107,6 @@ fn unsupported(project: &Project) -> Vec<&'static str> {
         ),
         (style.use_shadow, "shadow"),
         (style.use_inner_shadow, "inner shadow"),
-        (layout.ordered_grid, "ordered grid"),
         (layout.no_trim, "untrimmed glyphs"),
         (layout.page > 1, "several pages"),
         (

@@ -696,6 +696,36 @@ impl FontPanel {
         origins.record("page_size", changed);
     }
 
+    /// Glyphs in order in equal cells, like a sprite sheet, rather than packed tightly.
+    fn grid(ui: &mut Ui, layout: &mut sbf::Layout, origins: &mut Origins) {
+        let mut on = layout.ordered_grid;
+        let mut changed = false;
+        layout.columns = layout.columns.max(1);
+
+        let (_, action) = theme::setting_row(ui, "Grid", &origins.state("grid_columns"), |ui| {
+            ui.add_enabled_ui(on, |ui| {
+                changed |= theme::number_field(
+                    ui,
+                    DragValue::new(&mut layout.columns)
+                        .range(1..=256)
+                        .suffix(" columns"),
+                )
+                .changed();
+            });
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                changed |= theme::toggle(ui, &mut on)
+                    .on_hover_text(
+                        "Glyphs in order in equal cells, for engines that look them up by cell",
+                    )
+                    .changed();
+            });
+        });
+        layout.ordered_grid = on;
+        origins.act("grid_columns", action);
+        origins.record("grid_columns", changed);
+    }
+
     fn layout(ui: &mut Ui, project: &mut Project, origins: &mut Origins) {
         let layout = project.layout.get_or_insert_default();
 
@@ -716,6 +746,7 @@ impl FontPanel {
             )
         });
         Self::page_size(ui, layout, origins);
+        Self::grid(ui, layout, origins);
 
         let metric = project.global_adjust_metric.get_or_insert_default();
         origins.row(ui, "Offset X", "x_offset", |ui| {

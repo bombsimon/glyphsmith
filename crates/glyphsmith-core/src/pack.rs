@@ -66,6 +66,27 @@ impl ShelfPacker {
     }
 }
 
+/// Lays rectangles out in order, left to right and top to bottom, in equal cells as large as
+/// the largest, with `columns` to a row.
+pub fn grid(sizes: &[(u32, u32)], columns: u32, spacing: u32) -> PackedAtlas {
+    let cell_width = sizes.iter().map(|(width, _)| *width).max().unwrap_or(0) + spacing;
+    let cell_height = sizes.iter().map(|(_, height)| *height).max().unwrap_or(0) + spacing;
+    let columns = columns.clamp(1, sizes.len().max(1) as u32);
+    let rows = (sizes.len() as u32).div_ceil(columns);
+    let placements = (0..sizes.len() as u32)
+        .map(|index| Placement {
+            x: index % columns * cell_width,
+            y: index / columns * cell_height,
+        })
+        .collect();
+
+    PackedAtlas {
+        placements,
+        width: (columns * cell_width).saturating_sub(spacing).max(1),
+        height: (rows * cell_height).saturating_sub(spacing).max(1),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,5 +135,21 @@ mod tests {
         let atlas = ShelfPacker { spacing: 1 }.pack(&[]);
 
         assert_eq!((atlas.width, atlas.height), (1, 1));
+    }
+
+    #[test]
+    fn lays_a_grid_out_in_order_in_equal_cells() {
+        let atlas = grid(&[(4, 6), (8, 2), (3, 3)], 2, 1);
+
+        assert_eq!(
+            atlas.placements,
+            [
+                Placement { x: 0, y: 0 },
+                Placement { x: 9, y: 0 },
+                Placement { x: 0, y: 7 },
+            ]
+        );
+        assert_eq!((atlas.width, atlas.height), (17, 13));
+        assert_eq!(grid(&[(4, 6)], 16, 1).width, 4);
     }
 }

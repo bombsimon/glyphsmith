@@ -93,19 +93,20 @@ x = 0.5                         # share of the screen's width and height
 y = 0.7
 ```
 
-A font's settings are `sources` (`{ installed = … }` or `{ file = … }`), `text`,
-`size`, `line_height`, `sharpness`, `color`, `stroke` (`{ color, width,
-placement }` or `false`), `spacing`, `padding`, `page_size` (`{ width,
-height, fixed }` or `false`), `x_offset`, `y_offset`, `x_advance`,
-`variations` and `glyphs`. Without `page_size` the page is packed as small as
-it goes. With one it's at most that size, or exactly that with
+A font's settings are `sources` (`{ installed = … }` or `{ file = … }`),
+`text`, `size`, `line_height`, `sharpness`, `color`, `stroke` (`{ color,
+width, placement }` or `false`), `spacing`, `padding`, `page_size` (`{ width,
+height, fixed }` or `false`), `grid_columns`, `x_offset`, `y_offset`,
+`x_advance`, `variations` and `glyphs`. Without `page_size` the page is packed
+as small as it goes. With one it's at most that size, or exactly that with
 `fixed = true`, like snowb's Fixed Size, and a build fails when the glyphs
 don't fit. It's the same on every screen, since it's usually a limit of the
-engine loading the page. A glyph group has `characters`
-(defaulting to its name when that's one character), offsets, `kerning`
-(pixels before each character named, like `{ V = -2 }`, with 0 dropping an
-earlier pair), and optionally `font` and `letters` to draw from another
-source, one letter per character.
+engine loading the page. `grid_columns` lays glyphs out in order in equal
+cells, that many to a row, like snowb's Ordered Grid, and 0 packs them. A
+glyph group has `characters` (defaulting to its name when that's one
+character), offsets, `kerning` (pixels before each character named, like
+`{ V = -2 }`, with 0 dropping an earlier pair), and optionally `font` and
+`letters` to draw from another source, one letter per character.
 `source = false` draws them from the font itself again. Groups apply in
 order, so a later one wins.
 

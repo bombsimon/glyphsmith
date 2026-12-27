@@ -163,6 +163,9 @@ struct FontSettings {
     /// The page's size, packed as small as it goes without one.
     #[serde(default)]
     page_size: Option<PageSizeChoice>,
+    /// Glyphs in order in equal cells, this many to a row, rather than packed. 0 packs them.
+    #[serde(default)]
+    grid_columns: i32,
     #[serde(default)]
     x_offset: i32,
     #[serde(default)]
@@ -418,7 +421,9 @@ fn unlisted_value(path: &[&str]) -> Option<toml::Value> {
     let zero = || Some(toml::Value::Integer(0));
 
     match path {
-        ["sharpness" | "padding" | "x_offset" | "y_offset" | "x_advance"] => zero(),
+        ["sharpness" | "padding" | "grid_columns" | "x_offset" | "y_offset" | "x_advance"] => {
+            zero()
+        }
         ["stroke" | "page_size"] => Some(toml::Value::Boolean(false)),
         [
             "glyphs",
@@ -1004,6 +1009,17 @@ impl FontSettings {
             }
             Some(PageSizeChoice::Off(false)) | None => {}
         }
+
+        if self.grid_columns < 0 {
+            return Err(invalid(format!(
+                "{} is {}, expected 0 to pack glyphs or a number of columns",
+                field("grid_columns"),
+                self.grid_columns
+            )));
+        }
+
+        layout.ordered_grid = self.grid_columns > 0;
+        layout.columns = self.grid_columns;
 
         project.global_adjust_metric = Some(Metric {
             x_advance: self.x_advance,
@@ -2309,6 +2325,13 @@ fn settings_table(project: &Project, folder: &Path) -> toml::Table {
         table.insert("spacing".to_owned(), integer(layout.spacing));
         table.insert("padding".to_owned(), integer(layout.padding));
 
+        let columns = if layout.ordered_grid {
+            layout.columns.max(1)
+        } else {
+            0
+        };
+        table.insert("grid_columns".to_owned(), integer(columns));
+
         if !layout.auto {
             let mut page = toml::Table::new();
             page.insert("width".to_owned(), integer(layout.width));
@@ -2847,7 +2870,7 @@ outputs = ["date", { file = "date_large", id = "Big" }]
     #[test]
     fn keeps_every_setting_the_studio_edits() {
         type Edit = fn(&mut Project);
-        let edits: [(&str, Edit); 14] = [
+        let edits: [(&str, Edit); 15] = [
             ("text", |project| project.text.push('9')),
             ("size", |project| project.font_mut().size = 30),
             ("line height", |project| {
@@ -2884,6 +2907,11 @@ outputs = ["date", { file = "date_large", id = "Big" }]
             }),
             ("padding", |project| {
                 project.layout.get_or_insert_default().padding = 3
+            }),
+            ("grid", |project| {
+                let layout = project.layout.get_or_insert_default();
+                layout.ordered_grid = true;
+                layout.columns = 8;
             }),
             ("page size", |project| {
                 let layout = project.layout.get_or_insert_default();
@@ -2936,6 +2964,7 @@ outputs = ["date", { file = "date_large", id = "Big" }]
                 "spacing",
                 "padding",
                 "page_size",
+                "grid_columns",
                 "y_offset",
             ];
             apply(&mut document, 1, &edited, &keys, &['1', '2', '9']);
