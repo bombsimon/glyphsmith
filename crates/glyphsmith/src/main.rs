@@ -44,6 +44,7 @@ fn main() -> eframe::Result {
     };
     let options = eframe::NativeOptions {
         viewport,
+        persistence_path: screenshot::Screenshot::state_file(),
         ..Default::default()
     };
 
