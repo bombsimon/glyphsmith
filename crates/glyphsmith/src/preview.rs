@@ -1458,9 +1458,16 @@ impl DevicePreview {
                 } else {
                     layer.text.clone()
                 };
-                let row = egui::Button::selectable(self.selected_layer == Some(index), name)
+                let mut row = egui::Button::selectable(self.selected_layer == Some(index), name)
                     .truncate()
                     .min_size(vec2(ui.available_width(), LIST_ROW_HEIGHT));
+
+                // With one font there's nothing to tell apart.
+                if !fonts.ids.is_empty()
+                    && let Some(id) = layer.font.as_deref().or(fonts.edited_id)
+                {
+                    row = row.shortcut_text(id);
+                }
 
                 if ui.add(row).clicked() {
                     self.selected_layer = Some(index);
