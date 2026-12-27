@@ -107,7 +107,9 @@ fn unsupported(project: &Project) -> Vec<&'static str> {
         ),
         (style.use_shadow, "shadow"),
         (style.use_inner_shadow, "inner shadow"),
-        (!layout.auto || layout.fixed_size, "fixed page size"),
+        (layout.ordered_grid, "ordered grid"),
+        (layout.no_trim, "untrimmed glyphs"),
+        (layout.page > 1, "several pages"),
         (
             style.render.as_ref().is_some_and(|render| render.mode != 0),
             "distance field rendering",
@@ -166,6 +168,11 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let mut project = sample_project();
         project.style.get_or_insert_default().use_shadow = true;
+        let layout = project.layout.get_or_insert_default();
+        layout.auto = false;
+        layout.width = 300;
+        layout.height = 200;
+        layout.fixed_size = true;
         project.glyph_mut('1').source = Some(GlyphSource {
             letter: "7".to_owned(),
             ..Default::default()
@@ -187,6 +194,13 @@ mod tests {
         let set = FontSet::read(&path, &DeviceCatalog::default()).unwrap();
 
         assert_eq!(imported.dropped, ["Big Clock.sbf: shadow"]);
+        assert!(
+            imported
+                .text
+                .contains("page_size = { width = 300, height = 200, fixed = true }"),
+            "{}",
+            imported.text
+        );
         assert_eq!(
             set.preview
                 .iter()

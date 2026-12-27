@@ -160,6 +160,9 @@ struct FontSettings {
     spacing: Option<i32>,
     #[serde(default)]
     padding: i32,
+    /// The page's size, packed as small as it goes without one.
+    #[serde(default)]
+    page_size: Option<PageSizeChoice>,
     #[serde(default)]
     x_offset: i32,
     #[serde(default)]
@@ -191,6 +194,24 @@ struct StrokeSettings {
     width: i32,
     #[serde(default)]
     placement: Option<String>,
+}
+
+/// A page size, or `false` to drop one a base font has.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PageSizeChoice {
+    Off(bool),
+    On(PageSize),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PageSize {
+    width: i32,
+    height: i32,
+    /// Whether the page is exactly this size, rather than at most.
+    #[serde(default)]
+    fixed: bool,
 }
 
 #[derive(Deserialize)]
@@ -394,7 +415,7 @@ fn unlisted_value(path: &[&str]) -> Option<toml::Value> {
 
     match path {
         ["sharpness" | "padding" | "x_offset" | "y_offset" | "x_advance"] => zero(),
-        ["stroke"] => Some(toml::Value::Boolean(false)),
+        ["stroke" | "page_size"] => Some(toml::Value::Boolean(false)),
         [
             "glyphs",
             _,
@@ -956,6 +977,30 @@ impl FontSettings {
         }
 
         layout.padding = self.padding;
+
+        match &self.page_size {
+            Some(PageSizeChoice::On(page)) => {
+                if page.width < 1 || page.height < 1 {
+                    return Err(invalid(format!(
+                        "{} needs a width and height of at least 1",
+                        field("page_size")
+                    )));
+                }
+
+                layout.auto = false;
+                layout.width = page.width;
+                layout.height = page.height;
+                layout.fixed_size = page.fixed;
+            }
+            Some(PageSizeChoice::Off(true)) => {
+                return Err(invalid(format!(
+                    "{} needs a size, like {{ width = 256, height = 256 }}",
+                    field("page_size")
+                )));
+            }
+            Some(PageSizeChoice::Off(false)) | None => {}
+        }
+
         project.global_adjust_metric = Some(Metric {
             x_advance: self.x_advance,
             x_offset: self.x_offset,
@@ -2242,6 +2287,18 @@ fn settings_table(project: &Project, folder: &Path) -> toml::Table {
     if let Some(layout) = &project.layout {
         table.insert("spacing".to_owned(), integer(layout.spacing));
         table.insert("padding".to_owned(), integer(layout.padding));
+
+        if !layout.auto {
+            let mut page = toml::Table::new();
+            page.insert("width".to_owned(), integer(layout.width));
+            page.insert("height".to_owned(), integer(layout.height));
+
+            if layout.fixed_size {
+                page.insert("fixed".to_owned(), toml::Value::Boolean(true));
+            }
+
+            table.insert("page_size".to_owned(), toml::Value::Table(page));
+        }
     }
 
     let metric = project.global_adjust_metric.unwrap_or_default();
@@ -2427,6 +2484,33 @@ outputs = ["date", { file = "date_large", id = "Big" }]
 
     fn message(text: &str) -> String {
         parse(text).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn sets_a_page_size_that_variants_can_drop() {
+        let set = parse(
+            "output = \"out\"\n[defaults]\nsources = [{ file = \"fonts/ComicRelief-Regular.ttf\" }]\n\
+             page_size = { width = 256, height = 128, fixed = true }\n\
+             [fonts.time]\ntext = \"0\"\nsize = 20\n\
+             [fonts.date]\ntext = \"0\"\nsize = 20\npage_size = false\n",
+        )
+        .unwrap();
+        let layout = |index: usize| set.fonts[index].project.layout.unwrap();
+
+        assert_eq!(
+            (
+                layout(0).auto,
+                layout(0).width,
+                layout(0).height,
+                layout(0).fixed_size
+            ),
+            (false, 256, 128, true)
+        );
+        assert!(layout(1).auto);
+        assert!(
+            message("output = \"out\"\n[fonts.time]\ntext = \"0\"\nsize = 20\npage_size = true\n")
+                .contains("fonts.time.page_size needs a size")
+        );
     }
 
     #[test]
@@ -2700,7 +2784,7 @@ outputs = ["date", { file = "date_large", id = "Big" }]
     #[test]
     fn keeps_every_setting_the_studio_edits() {
         type Edit = fn(&mut Project);
-        let edits: [(&str, Edit); 12] = [
+        let edits: [(&str, Edit); 13] = [
             ("text", |project| project.text.push('9')),
             ("size", |project| project.font_mut().size = 30),
             ("line height", |project| {
@@ -2737,6 +2821,13 @@ outputs = ["date", { file = "date_large", id = "Big" }]
             }),
             ("padding", |project| {
                 project.layout.get_or_insert_default().padding = 3
+            }),
+            ("page size", |project| {
+                let layout = project.layout.get_or_insert_default();
+                layout.auto = false;
+                layout.width = 512;
+                layout.height = 256;
+                layout.fixed_size = true;
             }),
             ("nudges", |project| {
                 project
@@ -2776,6 +2867,7 @@ outputs = ["date", { file = "date_large", id = "Big" }]
                 "stroke",
                 "spacing",
                 "padding",
+                "page_size",
                 "y_offset",
             ];
             apply(&mut document, 1, &edited, &keys, &['1', '2', '9']);

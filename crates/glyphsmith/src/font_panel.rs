@@ -10,7 +10,7 @@ use glyphsmith_core::font_set::{FontSet, Origin, ScreenUse, SetFont, font_title}
 use glyphsmith_core::fonts_xml::resource_id;
 use glyphsmith_core::installed_fonts::{InstalledFace, InstalledFamily};
 use glyphsmith_core::render::FontAxis;
-use glyphsmith_core::sbf::{Fill, Font, FontResource, Project, ReferenceScreen};
+use glyphsmith_core::sbf::{self, Fill, Font, FontResource, Project, ReferenceScreen};
 use glyphsmith_core::screen_scale::reference_screen;
 
 use crate::color_field;
@@ -23,6 +23,10 @@ use crate::theme::{self, SettingAction, SettingState};
 
 /// snowb's stroke placements, in the order it numbers them.
 const STROKE_MODES: [(i32, &str); 3] = [(0, "Outside"), (1, "Center"), (2, "Inside")];
+/// Whether a page size is the most the page may be or exactly what it is.
+const PAGE_SIZE_MODES: [(bool, &str); 2] = [(false, "Up to"), (true, "Exactly")];
+/// The page size offered when one is first set, a common texture size for game engines.
+const DEFAULT_PAGE_SIZE: i32 = 256;
 const LIST_ROW_HEIGHT: f32 = 24.0;
 const STYLE_MENU_WIDTH: f32 = 110.0;
 const REMOVE_BUTTON_WIDTH: f32 = 22.0;
@@ -656,6 +660,42 @@ impl FontPanel {
         origins.record("stroke", changed);
     }
 
+    /// The page packs as small as it goes, unless it's limited to a size or made exactly that.
+    fn page_size(ui: &mut Ui, layout: &mut sbf::Layout, origins: &mut Origins) {
+        let mut limited = !layout.auto;
+        let mut changed = false;
+
+        // Only settings someone changed are written, so filling in a size to show is safe.
+        if layout.width < 1 || layout.height < 1 {
+            layout.width = DEFAULT_PAGE_SIZE;
+            layout.height = DEFAULT_PAGE_SIZE;
+        }
+
+        let (_, action) = theme::setting_row(ui, "Size", &origins.state("page_size"), |ui| {
+            ui.add_enabled_ui(limited, |ui| {
+                for side in [&mut layout.width, &mut layout.height] {
+                    changed |=
+                        theme::number_field(ui, DragValue::new(side).range(1..=8192).suffix(" px"))
+                            .changed();
+                }
+            });
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                changed |= theme::toggle(ui, &mut limited)
+                    .on_hover_text("Keep the page within a size, as some game engines need")
+                    .changed();
+            });
+        });
+        theme::property_row(ui, "", |ui| {
+            ui.add_enabled_ui(limited, |ui| {
+                changed |= theme::segmented(ui, &mut layout.fixed_size, &PAGE_SIZE_MODES);
+            });
+        });
+        layout.auto = !limited;
+        origins.act("page_size", action);
+        origins.record("page_size", changed);
+    }
+
     fn layout(ui: &mut Ui, project: &mut Project, origins: &mut Origins) {
         let layout = project.layout.get_or_insert_default();
 
@@ -675,6 +715,7 @@ impl FontPanel {
                 "Gap between glyphs on the page",
             )
         });
+        Self::page_size(ui, layout, origins);
 
         let metric = project.global_adjust_metric.get_or_insert_default();
         origins.row(ui, "Offset X", "x_offset", |ui| {

@@ -165,7 +165,7 @@ that device is installed.
 
 Font size, stroke, offsets and nudges scale by the screens' shorter sides and
 are rounded to whole pixels, so 110 px on a 454 px screen becomes 63 px on a
-260 px one. Spacing and padding stay as they are.
+260 px one. Spacing, padding and the page size stay as they are.
 
 ### What each watch loads
 

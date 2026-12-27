@@ -12,13 +12,13 @@ use ttf_parser::{Face, GlyphId};
 use crate::color::parse_css_color;
 use crate::installed_fonts;
 use crate::kerning::Kerning;
-use crate::pack::ShelfPacker;
+use crate::pack::{PackedAtlas, ShelfPacker};
 use crate::playdate;
 use crate::render::{
     GlyphRenderer, GlyphStyle, RenderedGlyph, StrokeMode, StrokeStyle, VerticalMetrics,
     apply_variations, face_name,
 };
-use crate::sbf::{Fill, FontResource, Metric, Project, Style};
+use crate::sbf::{Fill, FontResource, Layout, Metric, Project, Style};
 use crate::target::{ExportTarget, ONE_BIT_THRESHOLD};
 
 /// snowb's fill type for a single colour, the others being gradients and patterns.
@@ -37,6 +37,8 @@ pub enum BuildError {
     },
     #[error("the project has no characters to render")]
     NoCharacters,
+    #[error("the glyphs don't fit on a {width}×{height} page, make it larger or the font smaller")]
+    PageTooSmall { width: u32, height: u32 },
     #[error("could not encode the font page: {0}")]
     Png(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
@@ -385,12 +387,6 @@ impl<'a> BitmapFontBuilder<'a> {
             warnings.push("shadows are not rendered yet".to_owned());
         }
 
-        if !layout.auto {
-            warnings.push(
-                "fixed page sizes are not supported yet, the page was sized to fit".to_owned(),
-            );
-        }
-
         let renderer = GlyphRenderer::new(&faces, glyph_style);
         let padding = layout.padding.max(0) as u32;
         let global_adjust = self.project.global_adjust_metric.unwrap_or_default();
@@ -439,10 +435,7 @@ impl<'a> BitmapFontBuilder<'a> {
                 (glyph.width + 2 * padding, glyph.height + 2 * padding)
             })
             .collect();
-        let atlas = ShelfPacker {
-            spacing: layout.spacing.max(0) as u32,
-        }
-        .pack(&sizes);
+        let atlas = Self::pack(&sizes, &layout)?;
 
         for (index, placement) in inked.iter().zip(&atlas.placements) {
             entries[*index].x = placement.x;
@@ -513,6 +506,39 @@ impl<'a> BitmapFontBuilder<'a> {
         pairs.sort();
 
         pairs
+    }
+
+    /// Packs the glyphs onto the smallest page, or within the page size the layout sets, and
+    /// at exactly that size when it's fixed.
+    fn pack(sizes: &[(u32, u32)], layout: &Layout) -> Result<PackedAtlas, BuildError> {
+        let packer = ShelfPacker {
+            spacing: layout.spacing.max(0) as u32,
+        };
+        let atlas = packer.pack(sizes);
+
+        if layout.auto {
+            return Ok(atlas);
+        }
+
+        let (width, height) = (layout.width.max(1) as u32, layout.height.max(1) as u32);
+        let fits = |atlas: &PackedAtlas| atlas.width <= width && atlas.height <= height;
+        // A square page is the smallest, and filling rows up to the width fits the most.
+        let mut atlas = if fits(&atlas) {
+            atlas
+        } else {
+            packer.pack_in_rows(sizes, width)
+        };
+
+        if !fits(&atlas) {
+            return Err(BuildError::PageTooSmall { width, height });
+        }
+
+        if layout.fixed_size {
+            atlas.width = width;
+            atlas.height = height;
+        }
+
+        Ok(atlas)
     }
 
     fn font_data<'f>(
@@ -829,6 +855,50 @@ mod tests {
         assert_eq!(font.target, ExportTarget::ConnectIq);
         assert!(font.kerning.is_empty());
         assert!(!font.fnt_text("comic.png").contains("kerning"));
+    }
+
+    #[test]
+    fn packs_within_the_page_size_and_fills_a_fixed_one() {
+        let auto = BitmapFontBuilder::new(&sample_project()).build().unwrap();
+        let sized = |width: i32, height: i32, fixed: bool| {
+            let mut project = sample_project();
+            let layout = project.layout.get_or_insert_default();
+            layout.auto = false;
+            layout.width = width;
+            layout.height = height;
+            layout.fixed_size = fixed;
+
+            BitmapFontBuilder::new(&project).build()
+        };
+        let roomy = auto.page.width.max(auto.page.height) as i32 * 2;
+
+        let trimmed = sized(roomy, roomy, false).unwrap();
+        assert_eq!(
+            (trimmed.page.width, trimmed.page.height),
+            (auto.page.width, auto.page.height)
+        );
+
+        let fixed = sized(roomy, roomy, true).unwrap();
+        assert_eq!(
+            (fixed.page.width, fixed.page.height),
+            (roomy as u32, roomy as u32)
+        );
+        assert_eq!(fixed.page.brightness.len(), (roomy * roomy) as usize);
+
+        let wide = auto.page.width as i32 * 3 / 2;
+        let rows = sized(wide, roomy, false).unwrap();
+        assert!(rows.page.width <= wide as u32);
+        assert!(rows.glyphs.iter().all(|glyph| {
+            glyph.x + glyph.width <= rows.page.width && glyph.y + glyph.height <= rows.page.height
+        }));
+
+        assert!(matches!(
+            sized(8, 8, true),
+            Err(BuildError::PageTooSmall {
+                width: 8,
+                height: 8
+            })
+        ));
     }
 
     #[test]

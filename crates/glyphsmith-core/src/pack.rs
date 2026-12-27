@@ -31,6 +31,12 @@ impl ShelfPacker {
             .sum();
         let widest = sizes.iter().map(|(width, _)| *width).max().unwrap_or(0);
         let row_limit = widest.max(((area as f64).sqrt() * Self::ROW_WIDTH_FACTOR).ceil() as u32);
+
+        self.pack_in_rows(sizes, row_limit)
+    }
+
+    /// Packs into rows no wider than `row_limit`, except for a rectangle wider on its own.
+    pub fn pack_in_rows(&self, sizes: &[(u32, u32)], row_limit: u32) -> PackedAtlas {
         let mut order: Vec<usize> = (0..sizes.len()).collect();
         order.sort_by_key(|index| std::cmp::Reverse(sizes[*index].1));
 
