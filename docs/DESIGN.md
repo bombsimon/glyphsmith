@@ -102,8 +102,10 @@ it goes. With one it's at most that size, or exactly that with
 `fixed = true`, like snowb's Fixed Size, and a build fails when the glyphs
 don't fit. It's the same on every screen, since it's usually a limit of the
 engine loading the page. A glyph group has `characters`
-(defaulting to its name when that's one character), offsets, and optionally
-`font` and `letters` to draw from another source, one letter per character.
+(defaulting to its name when that's one character), offsets, `kerning`
+(pixels before each character named, like `{ V = -2 }`, with 0 dropping an
+earlier pair), and optionally `font` and `letters` to draw from another
+source, one letter per character.
 `source = false` draws them from the font itself again. Groups apply in
 order, so a later one wins.
 
@@ -246,8 +248,9 @@ snowb exports them.
 Kerning comes from the font: GPOS pair adjustments under the `kern` feature,
 or the older `kern` table when there's no GPOS kerning. A pair is kept when
 both characters are drawn from the same font and neither is patched in from
-another, and its amount is rounded to whole pixels. The preview lays text out
-with it, so it matches what's exported.
+another, and its amount is rounded to whole pixels. A glyph group's own
+`kerning` is added on top, as snowb adds a glyph's kerning to the font's.
+The preview lays text out with it, so it matches what's exported.
 
 ## Targets
 

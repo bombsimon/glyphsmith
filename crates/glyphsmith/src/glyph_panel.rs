@@ -1,10 +1,13 @@
 //! Picking a glyph and adjusting it, including drawing it from another font.
 
+use std::collections::BTreeMap;
+
 use eframe::egui::{self, ComboBox, DragValue, Ui, Vec2, vec2};
 use glyphsmith_core::character;
 use glyphsmith_core::font_set::{Origin, SetFont};
 use glyphsmith_core::glyph_settings::GlyphSettings;
 use glyphsmith_core::sbf::{GlyphSource, Metric, Project};
+use glyphsmith_core::target::ExportTarget;
 
 use crate::atlas::{BuiltFont, GLYPH_TILE_SIZE};
 use crate::document::ProjectEdit;
@@ -25,6 +28,8 @@ pub struct GlyphPanel {
     apply_letters: String,
     /// How the last apply went, cleared when another glyph is selected.
     apply_result: Option<(char, String)>,
+    /// The character typed to kern the selected glyph against.
+    kerning_next: String,
 }
 
 impl GlyphPanel {
@@ -36,6 +41,7 @@ impl GlyphPanel {
             copied: None,
             apply_letters: String::new(),
             apply_result: None,
+            kerning_next: String::new(),
         }
     }
 
@@ -84,6 +90,12 @@ impl GlyphPanel {
 
         theme::section(ui, "Source", |ui| {
             changed |= self.source(ui, letter, &mut glyph.source, font_names);
+        });
+
+        let kerned = ExportTarget::of(project) != ExportTarget::ConnectIq;
+        let glyph = project.glyph_mut(letter);
+        theme::section(ui, "Kerning", |ui| {
+            changed |= self.kerning(ui, &mut glyph.kerning, kerned);
         });
 
         theme::section(ui, "Use for Other Glyphs", |ui| {
@@ -246,6 +258,74 @@ impl GlyphPanel {
                 }
             }
         });
+    }
+
+    /// Pairs starting with the selected glyph, added to the font's own kerning.
+    fn kerning(&mut self, ui: &mut Ui, kerning: &mut BTreeMap<String, i32>, kerned: bool) -> bool {
+        let mut changed = false;
+        let mut removed = None;
+
+        for (next, amount) in kerning.iter_mut() {
+            let label = next.chars().next().map_or_else(String::new, |next| {
+                format!("Before {}", character::describe(next))
+            });
+
+            theme::property_row(ui, &label, |ui| {
+                changed |= theme::pixel_input(
+                    ui,
+                    amount,
+                    -100..=100,
+                    "Moves the next character closer, or further when positive",
+                );
+
+                if ui
+                    .add(theme::icon_button("−"))
+                    .on_hover_text("Remove this pair")
+                    .clicked()
+                {
+                    removed = Some(next.clone());
+                }
+            });
+        }
+
+        if let Some(next) = removed {
+            kerning.remove(&next);
+            changed = true;
+        }
+
+        ui.horizontal(|ui| {
+            let field = theme::text_field(
+                ui,
+                egui::TextEdit::singleline(&mut self.kerning_next)
+                    .hint_text("Next character, e.g. V or U+F004")
+                    .desired_width(ui.available_width() - 64.0),
+            );
+            let entered =
+                field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            let next = character::parse(&self.kerning_next);
+
+            if (ui
+                .add_enabled(next.is_some(), egui::Button::new("Add"))
+                .clicked()
+                || entered)
+                && let Some(next) = next
+            {
+                kerning.entry(next.to_string()).or_insert(-1);
+                self.kerning_next.clear();
+                changed = true;
+            }
+        });
+
+        theme::caption(
+            ui,
+            if kerned {
+                "Added to the font's own kerning."
+            } else {
+                "Not written for Connect IQ, as watches may not apply kerning."
+            },
+        );
+
+        changed
     }
 
     fn metrics(ui: &mut Ui, metric: &mut Metric) -> bool {

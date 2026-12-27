@@ -248,6 +248,10 @@ struct GlyphGroup {
     y_offset: i32,
     #[serde(default)]
     x_advance: i32,
+    /// Pixels added after each character before the one named, like `{ V = -2 }`, on top of
+    /// the font's own kerning. 0 drops what an earlier group set.
+    #[serde(default)]
+    kerning: BTreeMap<String, i32>,
     /// `false` draws the characters from the font itself again, dropping an earlier source.
     #[serde(default)]
     source: Option<bool>,
@@ -1147,6 +1151,15 @@ impl GlyphGroup {
         }
 
         let draws_from_another_font = font_index.is_some() || letters.is_some();
+        let kerning = self
+            .kerning
+            .iter()
+            .map(|(next, amount)| {
+                character::parse(next)
+                    .map(|next| (next.to_string(), *amount))
+                    .ok_or_else(|| format!("kerning names {next}, which isn't one character"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
 
         for (position, &character) in characters.iter().enumerate() {
             if !project.text.contains(character) {
@@ -1160,6 +1173,14 @@ impl GlyphGroup {
                 x_offset: self.x_offset,
                 y_offset: self.y_offset,
             });
+
+            for (next, amount) in &kerning {
+                if *amount == 0 {
+                    glyph.kerning.remove(next);
+                } else {
+                    glyph.kerning.insert(next.clone(), *amount);
+                }
+            }
 
             if self.source == Some(false) {
                 glyph.source = None;
@@ -2377,6 +2398,24 @@ fn glyph_state(glyph: &crate::sbf::GlyphFont, source_names: &[String]) -> toml::
         }
     }
 
+    let kerning: toml::Table = glyph
+        .kerning
+        .iter()
+        .filter(|(_, amount)| **amount != 0)
+        .filter_map(|(next, amount)| {
+            let next = next.chars().next()?;
+
+            Some((
+                character::describe(next),
+                toml::Value::Integer((*amount).into()),
+            ))
+        })
+        .collect();
+
+    if !kerning.is_empty() {
+        state.insert("kerning".to_owned(), toml::Value::Table(kerning));
+    }
+
     if let Some(source) = &glyph.source {
         let name = source_names
             .get(source.font_index as usize)
@@ -2484,6 +2523,30 @@ outputs = ["date", { file = "date_large", id = "Big" }]
 
     fn message(text: &str) -> String {
         parse(text).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn kerns_after_a_group_s_characters_and_drops_pairs_set_to_zero() {
+        let set = parse(
+            "output = \"out\"\n[fonts.time]\nsources = [{ file = \"fonts/ComicRelief-Regular.ttf\" }]\n\
+             text = \"AVT\"\nsize = 20\n\
+             [fonts.time.glyphs.wide]\ncharacters = \"AT\"\nkerning = { V = -2, \"U+0054\" = -1 }\n\
+             [fonts.time.glyphs.T]\nkerning = { T = 0 }\n",
+        )
+        .unwrap();
+        let kerning = |letter: char| set.fonts[0].project.glyph(letter).unwrap().kerning.clone();
+
+        assert_eq!(kerning('A').get("V"), Some(&-2));
+        assert_eq!(kerning('A').get("T"), Some(&-1));
+        assert_eq!(kerning('T').get("V"), Some(&-2));
+        assert_eq!(kerning('T').get("T"), None);
+        assert!(
+            message(
+                "output = \"out\"\n[fonts.time]\ntext = \"A\"\nsize = 20\n\
+                     [fonts.time.glyphs.A]\nkerning = { VA = -2 }\n"
+            )
+            .contains("kerning names VA, which isn't one character")
+        );
     }
 
     #[test]
@@ -2784,7 +2847,7 @@ outputs = ["date", { file = "date_large", id = "Big" }]
     #[test]
     fn keeps_every_setting_the_studio_edits() {
         type Edit = fn(&mut Project);
-        let edits: [(&str, Edit); 13] = [
+        let edits: [(&str, Edit); 14] = [
             ("text", |project| project.text.push('9')),
             ("size", |project| project.font_mut().size = 30),
             ("line height", |project| {
@@ -2842,6 +2905,11 @@ outputs = ["date", { file = "date_large", id = "Big" }]
                     y_offset: 2,
                 });
             }),
+            ("glyph kerning", |project| {
+                let kerning = &mut project.glyph_mut('1').kerning;
+                kerning.insert("2".to_owned(), -3);
+                kerning.insert("\u{f004}".to_owned(), 2);
+            }),
             ("glyph source", |project| {
                 project.glyph_mut('2').source = Some(GlyphSource {
                     font_index: 0,
@@ -2890,9 +2958,10 @@ outputs = ["date", { file = "date_large", id = "Big" }]
             .iter()
             .filter(|(_, glyph)| {
                 glyph.source.is_some()
+                    || !glyph.kerning.is_empty()
                     || glyph.adjust_metric.unwrap_or_default() != Metric::default()
             })
-            .map(|(letter, glyph)| (letter, (glyph.adjust_metric, &glyph.source)))
+            .map(|(letter, glyph)| (letter, (glyph.adjust_metric, &glyph.source, &glyph.kerning)))
             .collect();
 
         format!(

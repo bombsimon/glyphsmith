@@ -3,6 +3,7 @@
 //! The page holds white glyphs on opaque black because the compiler reads coverage from
 //! brightness. See <https://www.angelcode.com/products/bmfont/doc/file_format.html>.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use thiserror::Error;
@@ -414,6 +415,17 @@ impl<'a> BitmapFontBuilder<'a> {
         }
 
         let kerning = if target == ExportTarget::ConnectIq {
+            if self
+                .project
+                .glyphs
+                .values()
+                .any(|glyph| !glyph.kerning.is_empty())
+            {
+                warnings.push(
+                    "kerning isn't written for Connect IQ, as watches may not apply it".to_owned(),
+                );
+            }
+
             Vec::new()
         } else {
             let unpatched = self.project.characters().filter(|letter| {
@@ -421,7 +433,9 @@ impl<'a> BitmapFontBuilder<'a> {
                     .glyph(*letter)
                     .is_none_or(|glyph| glyph.source.is_none())
             });
-            Self::kerning(&faces, &renderer, unpatched, size)
+            let from_fonts = Self::kerning(&faces, &renderer, unpatched, size);
+
+            Self::with_own_kerning(from_fonts, self.project)
         };
 
         let inked: Vec<usize> = (0..entries.len())
@@ -506,6 +520,40 @@ impl<'a> BitmapFontBuilder<'a> {
         pairs.sort();
 
         pairs
+    }
+
+    /// The fonts' kerning with what the project sets for each pair added, as snowb adds them.
+    fn with_own_kerning(from_fonts: Vec<KerningPair>, project: &Project) -> Vec<KerningPair> {
+        let mut amounts: BTreeMap<(char, char), i32> = from_fonts
+            .into_iter()
+            .map(|pair| ((pair.first, pair.second), pair.amount))
+            .collect();
+        let characters: Vec<char> = project.characters().collect();
+
+        for &first in &characters {
+            let Some(glyph) = project.glyph(first) else {
+                continue;
+            };
+
+            for (next, amount) in &glyph.kerning {
+                let Some(second) = next.chars().next().filter(|next| characters.contains(next))
+                else {
+                    continue;
+                };
+
+                *amounts.entry((first, second)).or_default() += amount;
+            }
+        }
+
+        amounts
+            .into_iter()
+            .filter(|(_, amount)| *amount != 0)
+            .map(|((first, second), amount)| KerningPair {
+                first,
+                second,
+                amount,
+            })
+            .collect()
     }
 
     /// Packs the glyphs onto the smallest page, or within the page size the layout sets, and
@@ -849,12 +897,62 @@ mod tests {
     }
 
     #[test]
+    fn adds_the_project_s_kerning_to_the_font_s() {
+        let mut project = sample_project();
+        ExportTarget::Bmfont.set_on(&mut project);
+        project.glyph_mut('1').kerning.insert("2".to_owned(), -2);
+        project.glyph_mut('2').kerning.insert("Z".to_owned(), -4);
+        let from_fonts = vec![
+            KerningPair {
+                first: '1',
+                second: '2',
+                amount: -1,
+            },
+            KerningPair {
+                first: '2',
+                second: '1',
+                amount: 3,
+            },
+        ];
+
+        assert_eq!(
+            BitmapFontBuilder::with_own_kerning(from_fonts, &project),
+            [
+                KerningPair {
+                    first: '1',
+                    second: '2',
+                    amount: -3
+                },
+                KerningPair {
+                    first: '2',
+                    second: '1',
+                    amount: 3
+                },
+            ]
+        );
+        assert_eq!(
+            BitmapFontBuilder::new(&project)
+                .build()
+                .unwrap()
+                .kerning_between('1', '2'),
+            -2
+        );
+    }
+
+    #[test]
     fn leaves_kerning_out_of_connect_iq_fonts() {
-        let font = BitmapFontBuilder::new(&sample_project()).build().unwrap();
+        let mut project = sample_project();
+        project.glyph_mut('1').kerning.insert("2".to_owned(), -2);
+        let font = BitmapFontBuilder::new(&project).build().unwrap();
 
         assert_eq!(font.target, ExportTarget::ConnectIq);
         assert!(font.kerning.is_empty());
         assert!(!font.fnt_text("comic.png").contains("kerning"));
+        assert!(
+            font.warnings
+                .iter()
+                .any(|warning| warning.contains("kerning"))
+        );
     }
 
     #[test]

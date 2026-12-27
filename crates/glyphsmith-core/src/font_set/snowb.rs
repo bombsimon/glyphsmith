@@ -114,13 +114,6 @@ fn unsupported(project: &Project) -> Vec<&'static str> {
             style.render.as_ref().is_some_and(|render| render.mode != 0),
             "distance field rendering",
         ),
-        (
-            project
-                .glyphs
-                .values()
-                .any(|glyph| !glyph.kerning.is_empty()),
-            "kerning",
-        ),
         (!project.glyph_images.is_empty(), "glyph images"),
     ]
     .into_iter()
