@@ -7,6 +7,13 @@ updates:
       interval: "weekly"
     commit-message:
       prefix: "chore"
+    groups:
+      # egui breaks on 0.x minor releases and its crates only build together.
+      egui:
+        patterns: ["egui*", "eframe", "epaint*", "emath", "ecolor"]
+      cargo:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -14,3 +21,6 @@ updates:
       interval: "weekly"
     commit-message:
       prefix: "chore"
+    groups:
+      actions:
+        patterns: ["*"]
