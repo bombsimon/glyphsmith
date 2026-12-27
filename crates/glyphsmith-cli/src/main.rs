@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use glyphsmith_core::device::{DeviceCatalog, DeviceSource};
 use glyphsmith_core::export::{self, Export, OutputExport};
-use glyphsmith_core::font_set::{FontSet, output_id, snowb};
+use glyphsmith_core::font_set::{FontSet, import, output_id};
 use glyphsmith_core::screen_scale::reference_screen;
 
 /// Build bitmap fonts for Garmin watches, game engines and the Playdate from a Glyphsmith
@@ -23,7 +23,7 @@ enum Command {
     Build { project: PathBuf },
     /// List a project's fonts, the ids they're loaded under and the screens they're built for.
     Info { project: PathBuf },
-    /// Make a project with a font for each snowb `.sbf` file.
+    /// Make a project with a font for each snowb `.sbf` or BMFont `.fnt` file.
     Import {
         #[arg(required = true)]
         files: Vec<PathBuf>,
@@ -92,7 +92,7 @@ fn import(files: &[PathBuf], output: &Path) -> Result<()> {
     }
 
     let folder = output.parent().unwrap_or(Path::new(""));
-    let imported = snowb::import(files, folder)?;
+    let imported = import::import(files, folder)?;
 
     for dropped in &imported.dropped {
         eprintln!("left out: {dropped}");

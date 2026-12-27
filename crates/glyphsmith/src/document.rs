@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use glyphsmith_core::device::DeviceCatalog;
-use glyphsmith_core::font_set::{FontSetDocument, FontSetSnapshot, SetFont, snowb};
+use glyphsmith_core::font_set::{FontSetDocument, FontSetSnapshot, SetFont, import};
 use glyphsmith_core::paths::project_stem;
 use glyphsmith_core::sbf::{Project, ReferenceScreen};
 use glyphsmith_core::target::ExportTarget;
@@ -78,11 +78,11 @@ impl Document {
         Ok(Self::editing(file, Some(path.to_path_buf())))
     }
 
-    /// Makes an unsaved project with a font for each `.sbf` file, returning what the files
-    /// held that the project couldn't.
+    /// Makes an unsaved project with a font for each `.sbf` or `.fnt` file, returning what the
+    /// files held that the project couldn't.
     pub fn import(files: &[PathBuf], catalog: &DeviceCatalog) -> Result<(Self, Vec<String>)> {
         let staging = tempfile::tempdir().context("making a folder for the imported fonts")?;
-        let imported = snowb::import(files, staging.path())?;
+        let imported = import::import(files, staging.path())?;
         let file =
             FontSetDocument::from_text(&imported.text, staging.path().to_path_buf(), catalog)?;
         let mut document = Self::editing(file, None);

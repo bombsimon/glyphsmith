@@ -36,6 +36,8 @@ screen it's for before you build. Export for [Garmin Connect IQ][ciq],
   axes of a variable font.
 - **snowb-bmf compatible**: import [snowb-bmf] `.sbf` projects, and export
   fonts as them.
+- **Coming from BMFont**: import `.fnt` files to rebuild them, as long as you
+  have the font they name.
 
 Try the [examples] to see it in action.
 
@@ -257,13 +259,15 @@ changed, so comments and the order of the file stay as they are.
 ```sh
 gsmith build face.toml                      # every font, for every screen
 gsmith info face.toml                       # fonts, ids and screens
-gsmith import clock.sbf date.sbf -o face.toml
+gsmith import clock.sbf date.fnt -o face.toml
 gsmith export face.toml -o snowb            # each font as a .sbf
 ```
 
 Import makes a font of each `.sbf`, writes embedded fonts next to the project
-and says what a project can't hold, like gradients and shadows. Export writes
-each font at its design size. The studio does both from the File menu.
+and says what a project can't hold, like gradients and shadows. A BMFont `.fnt`
+only names its font, which is looked for beside the file and among installed
+fonts, and its characters, size, spacing, line height and baseline carry over.
+Export writes each font at its design size. The studio does both from the File menu.
 
 A source font that can't be found is listed as missing, and an installed
 sans-serif stands in for it until it's back.

@@ -14,8 +14,8 @@ pub enum Command {
     ClearRecent,
     Save,
     SaveAs,
-    /// Makes a project from snowb `.sbf` files.
-    ImportSnowb,
+    /// Makes a project from snowb `.sbf` and BMFont `.fnt` files.
+    Import,
     Export,
     /// What every font shares: the format, output folder, screen presets and defaults.
     ProjectSettings,
@@ -39,7 +39,7 @@ impl Command {
         Self::Save,
         Self::SaveAs,
         Self::ProjectSettings,
-        Self::ImportSnowb,
+        Self::Import,
         Self::Export,
         Self::ExportSnowb,
     ];
@@ -75,7 +75,7 @@ impl Command {
             Self::ClearRecent => "Clear Menu",
             Self::Save => "Save",
             Self::SaveAs => "Save As…",
-            Self::ImportSnowb => "Import snowb Projects…",
+            Self::Import => "Import snowb or BMFont Files…",
             Self::Export => "Export",
             Self::ProjectSettings => "Project Settings…",
             Self::ExportSnowb => "Export as snowb Projects…",
@@ -111,7 +111,7 @@ impl Command {
             Self::Quit => (command, Key::Q),
             Self::OpenRecent(_)
             | Self::ClearRecent
-            | Self::ImportSnowb
+            | Self::Import
             | Self::ProjectSettings
             | Self::ExportSnowb
             | Self::Appearance(_)
@@ -585,7 +585,7 @@ mod native {
                     &PredefinedMenuItem::separator(),
                     &Self::item(Command::ProjectSettings),
                     &PredefinedMenuItem::separator(),
-                    &Self::item(Command::ImportSnowb),
+                    &Self::item(Command::Import),
                     &Self::item(Command::Export),
                     &Self::item(Command::ExportSnowb),
                 ],

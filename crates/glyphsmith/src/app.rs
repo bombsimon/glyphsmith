@@ -13,7 +13,7 @@ use eframe::egui::{
 use glyphsmith_core::bmfont::{BitmapFont, BitmapFontBuilder, BuildError};
 use glyphsmith_core::device::DeviceSource;
 use glyphsmith_core::font_set::snowb::screen_name;
-use glyphsmith_core::font_set::{SetFontExport, font_title, output_id};
+use glyphsmith_core::font_set::{SetFontExport, font_title, import, output_id};
 use glyphsmith_core::sbf::{Project, ReferenceScreen};
 use glyphsmith_core::screen_scale::reference_screen;
 use glyphsmith_core::target::ExportTarget;
@@ -447,14 +447,14 @@ impl StudioApp {
         });
     }
 
-    /// Makes a project from `.sbf` files, saved where the person picks, and opens it.
-    fn import_snowb(&mut self) {
+    /// Makes a project from `.sbf` and `.fnt` files, saved where the person picks, and opens it.
+    fn import(&mut self) {
         if !self.may_discard_changes() {
             return;
         }
 
         let Some(files) = rfd::FileDialog::new()
-            .add_filter("snowb project", &["sbf"])
+            .add_filter("snowb project or BMFont", &import::EXTENSIONS)
             .pick_files()
         else {
             return;
@@ -462,8 +462,8 @@ impl StudioApp {
         match Document::import(&files, self.preview.catalog()) {
             Ok((document, dropped)) => {
                 let opened = match files.len() {
-                    1 => "Imported 1 snowb project".to_owned(),
-                    count => format!("Imported {count} snowb projects"),
+                    1 => "Imported 1 font".to_owned(),
+                    count => format!("Imported {count} fonts"),
                 };
                 self.show_document(document, &opened);
 
@@ -720,7 +720,7 @@ impl StudioApp {
             Command::ClearRecent => self.clear_recent(),
             Command::Save => self.save(),
             Command::SaveAs => self.save_as(),
-            Command::ImportSnowb => self.import_snowb(),
+            Command::Import => self.import(),
             Command::Export => self.export(),
             Command::ExportSnowb => self.export_snowb(),
             Command::ProjectSettings => self.project_settings.open = true,

@@ -27,6 +27,8 @@ use crate::screen_scale::scale_for_screen;
 use crate::target::ExportTarget;
 
 /// Keys a font keeps to itself: extending a font takes its look, not where it goes.
+mod fnt;
+pub mod import;
 mod presets;
 pub mod snowb;
 

@@ -26,7 +26,8 @@ from saved settings.
 ## Crates
 
 - `glyphsmith-core`
-  - `font_set`: projects, editing them and importing and exporting `.sbf`
+  - `font_set`: projects, editing them, importing `.sbf` and `.fnt`, and
+    exporting `.sbf`
   - `sbf`: the format and legacy upgrades
   - `render`, `pack`, `bmfont`: rasterising, packing and BMFont export
   - `target`, `playdate`: export targets and the Playdate font format
@@ -161,6 +162,15 @@ snapping and centre lines, is a studio preference and never in the file.
 Embedded font files are written next to the project and listed as `sources`.
 Settings the format can't hold, like gradients, shadows and page layout, are
 dropped and listed. snowb's preview text becomes texts on the face.
+
+Import also reads BMFont `.fnt` files, in the text or XML format, to rebuild
+fonts made elsewhere. A `.fnt` names its font but doesn't hold it, so the font
+is looked for beside the file and then among installed fonts, matching bold
+and italic, and is listed as missing when neither has it. The characters,
+padding, spacing and outline carry over. A positive BMFont size is the cell
+height, so it becomes an em size through the font's Windows metrics, and the
+line height and baseline are kept so text stays where the face put it.
+Kerning and binary `.fnt` files aren't read.
 
 The studio imports into an unsaved project. Embedded fonts wait in a
 temporary folder until the first save copies them next to the project.

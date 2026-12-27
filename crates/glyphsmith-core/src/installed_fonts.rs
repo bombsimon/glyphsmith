@@ -166,6 +166,38 @@ pub fn installed_faces() -> Vec<InstalledFace> {
     sorted_without_copies(faces)
 }
 
+/// The installed face a font is known by in a BMFont file: its family with bold and italic
+/// flags, or its full or PostScript name.
+pub fn find_face(name: &str, bold: bool, italic: bool) -> Option<InstalledFace> {
+    best_face(installed_faces(), name, bold, italic)
+}
+
+fn best_face(
+    faces: Vec<InstalledFace>,
+    name: &str,
+    bold: bool,
+    italic: bool,
+) -> Option<InstalledFace> {
+    let wanted_weight = if bold { 700 } else { 400 };
+
+    faces
+        .into_iter()
+        .filter_map(|face| {
+            let exact = face.display_name().eq_ignore_ascii_case(name)
+                || face.post_script_name.eq_ignore_ascii_case(name);
+
+            (exact || face.family.eq_ignore_ascii_case(name)).then_some((exact, face))
+        })
+        .min_by_key(|(exact, face)| {
+            (
+                !exact,
+                face.slanted != italic,
+                face.weight.abs_diff(wanted_weight),
+            )
+        })
+        .map(|(_, face)| face)
+}
+
 /// Sorts faces by family and weight, dropping copies of a face installed more than once.
 fn sorted_without_copies(mut faces: Vec<InstalledFace>) -> Vec<InstalledFace> {
     faces.sort_by_cached_key(|face| (face.family.to_lowercase(), face.weight, face.style.clone()));
@@ -269,6 +301,30 @@ mod tests {
             weight,
             slanted: slant != Style::Normal,
         }
+    }
+
+    #[test]
+    fn finds_faces_by_family_with_flags_or_by_their_own_name() {
+        let faces = || {
+            vec![
+                face("Oswald", 300, Style::Normal),
+                face("Oswald", 400, Style::Normal),
+                face("Oswald", 400, Style::Italic),
+                face("Oswald", 700, Style::Normal),
+            ]
+        };
+        let style_of = |name: &str, bold: bool, italic: bool| {
+            best_face(faces(), name, bold, italic).map(|face| face.style)
+        };
+
+        assert_eq!(style_of("oswald", false, false).as_deref(), Some("Regular"));
+        assert_eq!(style_of("Oswald", true, false).as_deref(), Some("Bold"));
+        assert_eq!(style_of("Oswald", false, true).as_deref(), Some("Italic"));
+        assert_eq!(
+            style_of("Oswald-Light", false, false).as_deref(),
+            Some("Light")
+        );
+        assert_eq!(style_of("Roboto", false, false), None);
     }
 
     #[test]
