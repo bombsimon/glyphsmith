@@ -7,8 +7,9 @@ use std::collections::BTreeMap;
 
 use thiserror::Error;
 use tiny_skia::{
-    Color, FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint,
-    PremultipliedColorU8, Stroke, Transform,
+    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path,
+    PathBuilder, Pixmap, PixmapPaint, Point, PremultipliedColorU8, RadialGradient, Shader,
+    SpreadMode, Stroke, Transform,
 };
 use ttf_parser::{Face, GlyphId, OutlineBuilder, Tag, name_id};
 
@@ -46,6 +47,8 @@ pub struct StrokeStyle {
     pub mode: StrokeMode,
     pub width: f32,
     pub color: Color,
+    /// Drawn in place of the colour when set.
+    pub gradient: Option<GradientStyle>,
     pub line_join: LineJoin,
     pub line_cap: LineCap,
 }
@@ -86,10 +89,74 @@ pub struct GlyphStyle {
     /// How strongly outline points snap to whole pixels, from 0 to 100.
     pub sharpness: f32,
     pub fill: Color,
+    /// Drawn in place of the fill colour when set.
+    pub fill_gradient: Option<GradientStyle>,
     pub stroke: Option<StrokeStyle>,
     pub shadow: Option<ShadowStyle>,
     /// A shadow cast inside the fill, as if the glyph were cut out of a surface.
     pub inner_shadow: Option<ShadowStyle>,
+}
+
+/// A gradient laid across a glyph's box, from the pen and the top of the line, an advance wide
+/// and from the ascender to the descender, as snowb lays it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GradientStyle {
+    pub kind: GradientKind,
+    /// Colours by where they fall, from 0 at the start to 1 at the end.
+    pub stops: Vec<(f32, Color)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GradientKind {
+    /// Across the box's circle, towards `angle` degrees clockwise from the right.
+    Linear { angle: f32 },
+    /// Out from the box's centre to its circle.
+    Radial,
+}
+
+impl GradientStyle {
+    /// The gradient for a box `width` by `height`, in the glyph's own space, which drawing
+    /// moves along with the outline.
+    fn shader(&self, width: f32, height: f32) -> Option<Shader<'static>> {
+        let mut sorted = self.stops.clone();
+        sorted.sort_by(|first, second| first.0.total_cmp(&second.0));
+        let stops: Vec<GradientStop> = sorted
+            .into_iter()
+            .map(|(offset, color)| GradientStop::new(offset, color))
+            .collect();
+        let center = Point::from_xy(width / 2.0, height / 2.0);
+        let radius = width.max(height) / 2.0;
+
+        match self.kind {
+            GradientKind::Linear { angle } => {
+                let point = |degrees: f32| {
+                    let radians = degrees.to_radians();
+
+                    Point::from_xy(
+                        center.x + radius * radians.cos(),
+                        center.y + radius * radians.sin(),
+                    )
+                };
+
+                LinearGradient::new(
+                    point(angle + 180.0),
+                    point(angle),
+                    stops,
+                    SpreadMode::Pad,
+                    Transform::identity(),
+                )
+            }
+            GradientKind::Radial => RadialGradient::new(
+                center,
+                0.0,
+                center,
+                radius,
+                stops,
+                SpreadMode::Pad,
+                Transform::identity(),
+            ),
+        }
+    }
 }
 
 /// A blurred copy of the glyph drawn beneath it, like a canvas shadow.
@@ -422,20 +489,25 @@ pub struct GlyphRenderer<'a> {
     style: GlyphStyle,
     /// Every glyph shares the main font's baseline, measured from the top of the line.
     baseline: f32,
+    /// From the main font's ascender to its descender, how tall a gradient's box is.
+    font_height: f32,
 }
 
 impl<'a> GlyphRenderer<'a> {
     /// Renders with `faces[0]` as the main font and the rest as fallbacks.
     pub fn new(faces: &'a [Face<'a>], style: GlyphStyle) -> Self {
-        let baseline = faces
+        let metrics = faces
             .first()
-            .map(|face| (VerticalMetrics::of(face, style.size).ascender).ceil())
-            .unwrap_or(style.size);
+            .map(|face| VerticalMetrics::of(face, style.size));
+        let baseline = metrics.map_or(style.size, |metrics| metrics.ascender.ceil());
+        let font_height =
+            metrics.map_or(style.size, |metrics| metrics.ascender - metrics.descender);
 
         Self {
             faces,
             style,
             baseline,
+            font_height,
         }
     }
 
@@ -547,6 +619,7 @@ impl<'a> GlyphRenderer<'a> {
             &mut pixmap,
             path,
             Transform::from_translate(translate_x, translate_y),
+            advance,
         );
 
         if let Some(shadow) = &self.style.shadow {
@@ -579,15 +652,21 @@ impl<'a> GlyphRenderer<'a> {
 
     /// Draws the glyph with its inner shadow on the fill and, like snowb, the stroke on top
     /// with the fill cut out of it.
-    fn draw_with_inner_shadow(&self, pixmap: &mut Pixmap, path: &Path, transform: Transform) {
+    fn draw_with_inner_shadow(
+        &self,
+        pixmap: &mut Pixmap,
+        path: &Path,
+        transform: Transform,
+        advance: f32,
+    ) {
         let Some(inner_shadow) = &self.style.inner_shadow else {
-            self.draw(pixmap, path, transform);
+            self.draw(pixmap, path, transform, advance);
 
             return;
         };
 
         if self.style.stroke.is_none() {
-            self.draw(pixmap, path, transform);
+            self.draw(pixmap, path, transform, advance);
             inner_shadow.apply_inside(pixmap);
 
             return;
@@ -595,9 +674,9 @@ impl<'a> GlyphRenderer<'a> {
 
         let mut shadowed =
             Pixmap::new(pixmap.width(), pixmap.height()).expect("matches the glyph bitmap");
-        let fill_paint = Self::solid_paint(self.style.fill);
+        let fill_paint = self.paint(self.style.fill, self.style.fill_gradient.as_ref(), advance);
         shadowed.fill_path(path, &fill_paint, FillRule::Winding, transform, None);
-        self.draw(pixmap, path, transform);
+        self.draw(pixmap, path, transform, advance);
 
         for (pixel, fill) in pixmap.pixels_mut().iter_mut().zip(shadowed.pixels()) {
             let kept = 255 - u32::from(fill.alpha());
@@ -624,8 +703,8 @@ impl<'a> GlyphRenderer<'a> {
     }
 
     /// Draws fill and stroke in the same order as snowb's canvas rendering.
-    fn draw(&self, pixmap: &mut Pixmap, path: &Path, transform: Transform) {
-        let fill_paint = Self::solid_paint(self.style.fill);
+    fn draw(&self, pixmap: &mut Pixmap, path: &Path, transform: Transform, advance: f32) {
+        let fill_paint = self.paint(self.style.fill, self.style.fill_gradient.as_ref(), advance);
 
         let Some(stroke) = &self.style.stroke else {
             pixmap.fill_path(path, &fill_paint, FillRule::Winding, transform, None);
@@ -633,7 +712,7 @@ impl<'a> GlyphRenderer<'a> {
             return;
         };
 
-        let stroke_paint = Self::solid_paint(stroke.color);
+        let stroke_paint = self.paint(stroke.color, stroke.gradient.as_ref(), advance);
 
         match stroke.mode {
             StrokeMode::Outer => {
@@ -667,6 +746,24 @@ impl<'a> GlyphRenderer<'a> {
                 );
             }
         }
+    }
+
+    /// The gradient across the glyph's box when there is one, or else the colour.
+    fn paint(
+        &self,
+        color: Color,
+        gradient: Option<&GradientStyle>,
+        advance: f32,
+    ) -> Paint<'static> {
+        let mut paint = Self::solid_paint(color);
+
+        if let Some(shader) =
+            gradient.and_then(|gradient| gradient.shader(advance, self.font_height))
+        {
+            paint.shader = shader;
+        }
+
+        paint
     }
 
     fn solid_paint(color: Color) -> Paint<'static> {
@@ -860,6 +957,7 @@ mod tests {
             size: 110.0,
             sharpness: 0.0,
             fill: Color::WHITE,
+            fill_gradient: None,
             stroke: None,
             shadow: None,
             inner_shadow: None,
@@ -872,6 +970,7 @@ mod tests {
                 mode: StrokeMode::Outer,
                 width: 8.0,
                 color,
+                gradient: None,
                 line_join: LineJoin::Round,
                 line_cap: LineCap::Round,
             }),
@@ -1010,6 +1109,40 @@ mod tests {
         // The outer stroke rings the fill and stays as it was over the shadow.
         assert_eq!(top_row(&stroked_shadowed), top_row(&stroked));
         assert!(total(&stroked_shadowed) < total(&stroked));
+    }
+
+    #[test]
+    fn fills_with_a_gradient_across_the_glyph_box() {
+        let gradient = |kind: GradientKind| GlyphStyle {
+            fill_gradient: Some(GradientStyle {
+                kind,
+                stops: vec![(0.0, Color::WHITE), (1.0, Color::BLACK)],
+            }),
+            ..plain_style()
+        };
+        let brightest_in_row = |glyph: &RenderedGlyph, row: u32| {
+            let start = (row * glyph.width) as usize;
+
+            glyph.coverage[start..start + glyph.width as usize]
+                .iter()
+                .copied()
+                .max()
+                .unwrap()
+        };
+        let downwards = render(gradient(GradientKind::Linear { angle: 90.0 }), '1', None);
+        let upwards = render(gradient(GradientKind::Linear { angle: 270.0 }), '1', None);
+        let radial = render(gradient(GradientKind::Radial), '1', None);
+        // The first and last rows are only partly covered, so they're left out.
+        let (first, last) = (1, downwards.height - 2);
+        let middle = radial.height / 2;
+
+        assert!(brightest_in_row(&downwards, first) > brightest_in_row(&downwards, last) + 80);
+        assert!(brightest_in_row(&upwards, first) + 80 < brightest_in_row(&upwards, last));
+        // White at the box's centre, fading out towards its top and bottom.
+        assert!(brightest_in_row(&radial, middle) > brightest_in_row(&radial, first) + 40);
+        assert!(
+            brightest_in_row(&radial, middle) > brightest_in_row(&radial, radial.height - 2) + 40
+        );
     }
 
     #[test]

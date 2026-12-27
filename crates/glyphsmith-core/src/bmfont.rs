@@ -16,14 +16,19 @@ use crate::kerning::Kerning;
 use crate::pack::{self, PackedAtlas, ShelfPacker};
 use crate::playdate;
 use crate::render::{
-    Cell, GlyphRenderer, GlyphStyle, RenderedGlyph, ShadowStyle, StrokeMode, StrokeStyle,
-    VerticalMetrics, apply_variations, face_name,
+    Cell, GlyphRenderer, GlyphStyle, GradientKind, GradientStyle, RenderedGlyph, ShadowStyle,
+    StrokeMode, StrokeStyle, VerticalMetrics, apply_variations, face_name,
 };
 use crate::sbf::{Fill, FontResource, Layout, Metric, Project, Shadow, Style};
 use crate::target::{ExportTarget, ONE_BIT_THRESHOLD};
 
 /// snowb's fill type for a single colour, the others being gradients and patterns.
 pub const SOLID_FILL: i32 = 0;
+/// snowb's fill type for a gradient.
+pub const GRADIENT_FILL: i32 = 1;
+/// snowb's gradient type for a linear one, where anything else is radial.
+pub const LINEAR_GRADIENT: i32 = 0;
+pub const RADIAL_GRADIENT: i32 = 1;
 
 #[derive(Debug, Error)]
 pub enum BuildError {
@@ -381,6 +386,7 @@ impl<'a> BitmapFontBuilder<'a> {
             size,
             sharpness: font.sharp as f32,
             fill: Self::fill_color(style.fill.as_ref(), "fill", &mut warnings),
+            fill_gradient: Self::gradient_style(style.fill.as_ref(), "fill", &mut warnings),
             stroke: Self::stroke_style(style, &mut warnings),
             shadow: Self::shadow_style(
                 style.shadow.as_ref().filter(|_| style.use_shadow),
@@ -700,6 +706,7 @@ impl<'a> BitmapFontBuilder<'a> {
             mode: StrokeMode::from_snowb(stroke.stroke_type),
             width: stroke.width as f32,
             color: Self::fill_color(Some(stroke), "stroke", warnings),
+            gradient: Self::gradient_style(Some(stroke), "stroke", warnings),
             line_join: StrokeStyle::parse_line_join(&stroke.line_join),
             line_cap: StrokeStyle::parse_line_cap(&stroke.line_cap),
         })
@@ -728,23 +735,59 @@ impl<'a> BitmapFontBuilder<'a> {
         })
     }
 
-    /// The solid colour of a fill. Gradients and patterns use their first colour for now.
+    fn gradient_style(
+        fill: Option<&Fill>,
+        name: &str,
+        warnings: &mut Vec<String>,
+    ) -> Option<GradientStyle> {
+        let gradient = fill
+            .filter(|fill| fill.r#type == GRADIENT_FILL)?
+            .gradient
+            .as_ref()?;
+        let stops = gradient
+            .palette
+            .iter()
+            .filter_map(|stop| match parse_css_color(&stop.color) {
+                Some(color) => Some((stop.offset.clamp(0.0, 1.0), color)),
+                None => {
+                    warnings.push(format!(
+                        "unknown {name} gradient colour {:?}, left out",
+                        stop.color
+                    ));
+
+                    None
+                }
+            })
+            .collect();
+        let kind = if gradient.r#type == LINEAR_GRADIENT {
+            GradientKind::Linear {
+                angle: gradient.angle,
+            }
+        } else {
+            GradientKind::Radial
+        };
+
+        Some(GradientStyle { kind, stops })
+    }
+
+    /// The solid colour of a fill, which a gradient that can't be drawn falls back to.
     fn fill_color(fill: Option<&Fill>, name: &str, warnings: &mut Vec<String>) -> Color {
         let Some(fill) = fill else {
             return Color::WHITE;
         };
 
-        let color_text = if fill.r#type == SOLID_FILL {
-            fill.color.as_str()
-        } else {
-            warnings.push(format!(
-                "{name} gradients and patterns are drawn in their first colour"
-            ));
-
-            fill.gradient
+        let color_text = match fill.r#type {
+            SOLID_FILL => fill.color.as_str(),
+            GRADIENT_FILL => fill
+                .gradient
                 .as_ref()
                 .and_then(|gradient| gradient.palette.first())
-                .map_or(fill.color.as_str(), |stop| stop.color.as_str())
+                .map_or(fill.color.as_str(), |stop| stop.color.as_str()),
+            _ => {
+                warnings.push(format!("{name} patterns are drawn in its colour"));
+
+                fill.color.as_str()
+            }
         };
 
         parse_css_color(color_text).unwrap_or_else(|| {

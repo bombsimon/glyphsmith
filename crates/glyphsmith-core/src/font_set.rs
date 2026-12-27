@@ -14,7 +14,9 @@ use bytes::Bytes;
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::bmfont::BitmapFontBuilder;
+use crate::bmfont::{
+    BitmapFontBuilder, GRADIENT_FILL, LINEAR_GRADIENT, RADIAL_GRADIENT, SOLID_FILL,
+};
 use crate::character;
 use crate::device::{DeviceCatalog, ScreenShape};
 use crate::export::{
@@ -23,8 +25,8 @@ use crate::export::{
 use crate::fonts_xml::resource_id;
 use crate::project::new_project;
 use crate::sbf::{
-    ExportOutput, Fill, FontResource, FontSource, GlyphSource, Metric, Project, ReferenceScreen,
-    Shadow,
+    ExportOutput, Fill, FontResource, FontSource, GlyphSource, Gradient, GradientColor, Metric,
+    Project, ReferenceScreen, Shadow,
 };
 use crate::screen_scale::scale_for_screen;
 use crate::target::ExportTarget;
@@ -160,6 +162,9 @@ struct FontSettings {
     sharpness: i32,
     #[serde(default)]
     color: Option<String>,
+    /// Fills glyphs with a gradient in place of `color`.
+    #[serde(default)]
+    gradient: Option<GradientChoice>,
     #[serde(default)]
     spacing: Option<i32>,
     #[serde(default)]
@@ -211,6 +216,34 @@ struct StrokeSettings {
     placement: Option<String>,
     #[serde(default)]
     join: Option<String>,
+    #[serde(default)]
+    gradient: Option<GradientSettings>,
+}
+
+/// A gradient, or `false` to drop one a base font has.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum GradientChoice {
+    Off(bool),
+    On(GradientSettings),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GradientSettings {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    /// Degrees clockwise from pointing right, for a linear gradient.
+    #[serde(default)]
+    angle: f32,
+    stops: Vec<GradientStopSettings>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GradientStopSettings {
+    at: f32,
+    color: String,
 }
 
 /// A shadow, or `false` to drop one a base font has.
@@ -463,7 +496,9 @@ fn unlisted_value(path: &[&str]) -> Option<toml::Value> {
         ["sharpness" | "padding" | "grid_columns" | "x_offset" | "y_offset" | "x_advance"] => {
             zero()
         }
-        ["stroke" | "shadow" | "inner_shadow" | "page_size"] => Some(toml::Value::Boolean(false)),
+        ["stroke" | "shadow" | "inner_shadow" | "gradient" | "page_size"] => {
+            Some(toml::Value::Boolean(false))
+        }
         ["trim"] => Some(toml::Value::Boolean(true)),
         [
             "glyphs",
@@ -1005,6 +1040,21 @@ impl FontSettings {
             style.fill.get_or_insert_default().color = color.clone();
         }
 
+        match &self.gradient {
+            Some(GradientChoice::On(gradient)) => {
+                let fill = style.fill.get_or_insert_default();
+                fill.r#type = GRADIENT_FILL;
+                fill.gradient = Some(gradient.to_gradient(&field("gradient"))?);
+            }
+            Some(GradientChoice::Off(true)) => {
+                return Err(invalid(format!(
+                    "{} needs stops, like {{ stops = [{{ at = 0, color = \"#ffffff\" }}] }}",
+                    field("gradient")
+                )));
+            }
+            Some(GradientChoice::Off(false)) | None => {}
+        }
+
         match &self.stroke {
             Some(StrokeChoice::On(stroke)) => {
                 style.use_stroke = true;
@@ -1150,14 +1200,106 @@ impl StrokeSettings {
             )));
         }
 
+        let gradient = self
+            .gradient
+            .as_ref()
+            .map(|gradient| gradient.to_gradient(&format!("{field}.gradient")))
+            .transpose()?;
+
         Ok(Fill {
+            r#type: if gradient.is_some() {
+                GRADIENT_FILL
+            } else {
+                SOLID_FILL
+            },
             color: self.color.clone().unwrap_or_else(|| "#ffffff".to_owned()),
+            gradient,
             width: self.width,
             line_cap: "round".to_owned(),
             line_join: join.to_owned(),
             stroke_type: stroke_type as i32,
             ..Default::default()
         })
+    }
+}
+
+impl GradientSettings {
+    fn to_gradient(&self, field: &str) -> Result<Gradient, FontSetError> {
+        let kind = self.kind.as_deref().unwrap_or("linear");
+        let gradient_type = match kind {
+            "linear" => LINEAR_GRADIENT,
+            "radial" => RADIAL_GRADIENT,
+            _ => {
+                return Err(invalid(format!(
+                    "{field}.type is {kind}, expected linear or radial"
+                )));
+            }
+        };
+
+        if self.stops.is_empty() {
+            return Err(invalid(format!("{field}.stops is empty, expected colours")));
+        }
+
+        if let Some(stop) = self
+            .stops
+            .iter()
+            .find(|stop| !(0.0..=1.0).contains(&stop.at))
+        {
+            return Err(invalid(format!(
+                "{field}.stops has at = {}, expected 0 to 1",
+                stop.at
+            )));
+        }
+
+        Ok(Gradient {
+            r#type: gradient_type,
+            angle: self.angle,
+            palette: (0..)
+                .zip(&self.stops)
+                .map(|(id, stop)| GradientColor {
+                    id,
+                    offset: stop.at,
+                    color: stop.color.clone(),
+                })
+                .collect(),
+        })
+    }
+
+    /// The settings that give a fill's gradient, when it has one.
+    fn table(fill: &Fill) -> Option<toml::Value> {
+        let gradient = fill
+            .gradient
+            .as_ref()
+            .filter(|_| fill.r#type == GRADIENT_FILL)?;
+        let mut settings = toml::Table::new();
+        let linear = gradient.r#type == LINEAR_GRADIENT;
+        let kind = if linear { "linear" } else { "radial" };
+        settings.insert("type".to_owned(), toml::Value::String(kind.to_owned()));
+
+        if linear {
+            settings.insert(
+                "angle".to_owned(),
+                toml::Value::Float(rounded_share(gradient.angle)),
+            );
+        }
+
+        let stops = gradient
+            .palette
+            .iter()
+            .map(|stop| {
+                let mut entry = toml::Table::new();
+                entry.insert(
+                    "at".to_owned(),
+                    toml::Value::Float(rounded_share(stop.offset)),
+                );
+                entry.insert("color".to_owned(), toml::Value::String(stop.color.clone()));
+
+                toml::Value::Table(entry)
+            })
+            .collect();
+        settings.insert("stops".to_owned(), toml::Value::Array(stops));
+
+        Some(toml::Value::Table(settings))
     }
 }
 
@@ -2422,6 +2564,10 @@ fn settings_table(project: &Project, folder: &Path) -> toml::Table {
     if let Some(style) = &project.style {
         if let Some(fill) = &style.fill {
             table.insert("color".to_owned(), toml::Value::String(fill.color.clone()));
+
+            if let Some(gradient) = GradientSettings::table(fill) {
+                table.insert("gradient".to_owned(), gradient);
+            }
         }
 
         if style.use_stroke
@@ -2437,6 +2583,11 @@ fn settings_table(project: &Project, folder: &Path) -> toml::Table {
                 toml::Value::String(stroke.color.clone()),
             );
             settings.insert("width".to_owned(), integer(stroke.width));
+
+            if let Some(gradient) = GradientSettings::table(stroke) {
+                settings.insert("gradient".to_owned(), gradient);
+            }
+
             settings.insert(
                 "placement".to_owned(),
                 toml::Value::String(placement.to_owned()),
@@ -2861,6 +3012,23 @@ outputs = ["date", { file = "date_large", id = "Big" }]
             )
             .contains("stroke.join is sharp, expected one of round, miter, bevel")
         );
+        let gradient_error = |gradient: &str| {
+            message(&format!(
+                "output = \"out\"\n[fonts.time]\ntext = \"0\"\nsize = 20\n{gradient}\n"
+            ))
+        };
+        assert!(
+            gradient_error(
+                r##"gradient = { type = "conic", stops = [{ at = 0, color = "#fff" }] }"##
+            )
+            .contains("gradient.type is conic, expected linear or radial")
+        );
+        assert!(
+            gradient_error(
+                r##"stroke = { width = 2, gradient = { stops = [{ at = 2, color = "#fff" }] } }"##
+            )
+            .contains("stroke.gradient.stops has at = 2, expected 0 to 1")
+        );
     }
 
     #[test]
@@ -3024,7 +3192,7 @@ outputs = ["date", { file = "date_large", id = "Big" }]
     #[test]
     fn keeps_every_setting_the_studio_edits() {
         type Edit = fn(&mut Project);
-        let edits: [(&str, Edit); 19] = [
+        let edits: [(&str, Edit); 21] = [
             ("text", |project| project.text.push('9')),
             ("size", |project| project.font_mut().size = 30),
             ("line height", |project| {
@@ -3064,6 +3232,51 @@ outputs = ["date", { file = "date_large", id = "Big" }]
                     width: 3,
                     line_cap: "round".to_owned(),
                     line_join: "miter".to_owned(),
+                    ..Default::default()
+                });
+            }),
+            ("gradient", |project| {
+                let fill = project
+                    .style
+                    .get_or_insert_default()
+                    .fill
+                    .get_or_insert_default();
+                fill.r#type = GRADIENT_FILL;
+                fill.gradient = Some(Gradient {
+                    r#type: LINEAR_GRADIENT,
+                    angle: 90.0,
+                    palette: vec![
+                        GradientColor {
+                            id: 0,
+                            offset: 0.0,
+                            color: "#ffffff".to_owned(),
+                        },
+                        GradientColor {
+                            id: 1,
+                            offset: 0.75,
+                            color: "#606060".to_owned(),
+                        },
+                    ],
+                });
+            }),
+            ("stroke gradient", |project| {
+                let style = project.style.get_or_insert_default();
+                style.use_stroke = true;
+                style.stroke = Some(Fill {
+                    r#type: GRADIENT_FILL,
+                    color: "#000000".to_owned(),
+                    width: 2,
+                    line_cap: "round".to_owned(),
+                    line_join: "round".to_owned(),
+                    gradient: Some(Gradient {
+                        r#type: RADIAL_GRADIENT,
+                        angle: 0.0,
+                        palette: vec![GradientColor {
+                            id: 0,
+                            offset: 1.0,
+                            color: "#808080".to_owned(),
+                        }],
+                    }),
                     ..Default::default()
                 });
             }),
@@ -3151,6 +3364,7 @@ outputs = ["date", { file = "date_large", id = "Big" }]
                 "stroke",
                 "shadow",
                 "inner_shadow",
+                "gradient",
                 "spacing",
                 "padding",
                 "page_size",

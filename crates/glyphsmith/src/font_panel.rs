@@ -3,7 +3,9 @@
 use std::fs;
 
 use eframe::egui::{self, Align, ComboBox, DragValue, Layout, Ui};
-use glyphsmith_core::bmfont::{SOLID_FILL, fit_line_to_characters};
+use glyphsmith_core::bmfont::{
+    GRADIENT_FILL, LINEAR_GRADIENT, RADIAL_GRADIENT, SOLID_FILL, fit_line_to_characters,
+};
 use glyphsmith_core::font_file::extract_face;
 use glyphsmith_core::font_set::snowb::screen_name;
 use glyphsmith_core::font_set::{FontSet, Origin, ScreenUse, SetFont, font_title};
@@ -25,6 +27,10 @@ use crate::theme::{self, SettingAction, SettingState};
 const STROKE_MODES: [(i32, &str); 3] = [(0, "Outside"), (1, "Center"), (2, "Inside")];
 /// How a stroke turns corners, by the names canvas and snowb give them.
 const STROKE_JOINS: [(&str, &str); 3] = [("round", "Round"), ("miter", "Sharp"), ("bevel", "Cut")];
+/// One colour or a gradient.
+const PAINT_KINDS: [(bool, &str); 2] = [(false, "Colour"), (true, "Gradient")];
+/// Whether a gradient runs straight across or out from the centre.
+const GRADIENT_KINDS: [(bool, &str); 2] = [(true, "Linear"), (false, "Radial")];
 /// Whether a page size is the most the page may be or exactly what it is.
 const PAGE_SIZE_MODES: [(bool, &str); 2] = [(false, "Up to"), (true, "Exactly")];
 /// The page size offered when one is first set, a common texture size for game engines.
@@ -631,11 +637,18 @@ impl FontPanel {
             let changed = Self::color_button(ui, &mut fill);
 
             if changed {
-                style.fill = Some(fill);
+                style.fill = Some(fill.clone());
             }
 
             changed
         });
+        let gradient_changed = Self::gradient(ui, &mut fill, true);
+
+        if gradient_changed {
+            style.fill = Some(fill);
+        }
+
+        origins.record("gradient", gradient_changed);
 
         let mut changed = false;
         let (_, action) = theme::setting_row(ui, "Stroke", &origins.state("stroke"), |ui| {
@@ -662,6 +675,7 @@ impl FontPanel {
                 changed |= theme::segmented(ui, &mut stroke.stroke_type, &STROKE_MODES);
             });
         });
+        changed |= Self::gradient(ui, stroke, style.use_stroke);
         theme::property_row(ui, "Corners", |ui| {
             ui.add_enabled_ui(style.use_stroke, |ui| {
                 let mut join = STROKE_JOINS
@@ -910,7 +924,152 @@ impl FontPanel {
     }
 
     /// Edits a solid fill colour. Gradients and patterns become solid once edited.
+    /// A choice between one colour and a gradient, and the gradient's colours when chosen.
+    fn gradient(ui: &mut Ui, fill: &mut Fill, enabled: bool) -> bool {
+        let mut changed = false;
+
+        theme::property_row(ui, "", |ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                let mut gradient = fill.r#type == GRADIENT_FILL;
+
+                if theme::segmented(ui, &mut gradient, &PAINT_KINDS) {
+                    fill.r#type = if gradient { GRADIENT_FILL } else { SOLID_FILL };
+                    changed = true;
+                }
+            });
+        });
+
+        if fill.r#type != GRADIENT_FILL {
+            return changed;
+        }
+
+        let gradient = fill
+            .gradient
+            .get_or_insert_with(|| Self::default_gradient(&fill.color));
+
+        theme::property_row(ui, "Gradient", |ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                let mut linear = gradient.r#type == LINEAR_GRADIENT;
+
+                if theme::segmented(ui, &mut linear, &GRADIENT_KINDS) {
+                    gradient.r#type = if linear {
+                        LINEAR_GRADIENT
+                    } else {
+                        RADIAL_GRADIENT
+                    };
+                    changed = true;
+                }
+            });
+        });
+
+        if gradient.r#type == LINEAR_GRADIENT {
+            theme::property_row(ui, "Angle", |ui| {
+                ui.add_enabled_ui(enabled, |ui| {
+                    changed |= theme::number_field(
+                        ui,
+                        DragValue::new(&mut gradient.angle)
+                            .range(0.0..=360.0)
+                            .suffix("°"),
+                    )
+                    .on_hover_text("Which way it runs, clockwise from pointing right")
+                    .changed();
+                });
+            });
+        }
+
+        let count = gradient.palette.len();
+        let mut removed = None;
+
+        for (index, stop) in gradient.palette.iter_mut().enumerate() {
+            let label = if index == 0 { "Colours" } else { "" };
+
+            theme::property_row(ui, label, |ui| {
+                ui.add_enabled_ui(enabled, |ui| {
+                    let mut color = color_from_css(&stop.color);
+
+                    if color_field::color_field(ui, &mut color).changed() {
+                        stop.color = color_to_css(color);
+                        changed = true;
+                    }
+
+                    let mut percent = stop.offset * 100.0;
+
+                    if theme::number_field(
+                        ui,
+                        DragValue::new(&mut percent).range(0.0..=100.0).suffix(" %"),
+                    )
+                    .on_hover_text("Where the colour falls, from the start to the end")
+                    .changed()
+                    {
+                        stop.offset = percent / 100.0;
+                        changed = true;
+                    }
+
+                    if count > 1
+                        && ui
+                            .add(theme::icon_button("−"))
+                            .on_hover_text("Remove this colour")
+                            .clicked()
+                    {
+                        removed = Some(index);
+                    }
+                });
+            });
+        }
+
+        if let Some(index) = removed {
+            gradient.palette.remove(index);
+            changed = true;
+        }
+
+        theme::property_row(ui, "", |ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                if ui.button("Add Colour").clicked() {
+                    let last = gradient.palette.last().cloned().unwrap_or_default();
+                    let id = gradient.palette.iter().map(|stop| stop.id + 1).max();
+                    gradient.palette.push(sbf::GradientColor {
+                        id: id.unwrap_or(0),
+                        offset: 1.0,
+                        color: last.color,
+                    });
+                    changed = true;
+                }
+            });
+        });
+
+        changed
+    }
+
+    /// From the colour the fill had, down to a dim grey, since only brightness is kept.
+    fn default_gradient(color: &str) -> sbf::Gradient {
+        sbf::Gradient {
+            r#type: LINEAR_GRADIENT,
+            angle: 90.0,
+            palette: vec![
+                sbf::GradientColor {
+                    id: 0,
+                    offset: 0.0,
+                    color: color.to_owned(),
+                },
+                sbf::GradientColor {
+                    id: 1,
+                    offset: 1.0,
+                    color: color_to_css(egui::Color32::from_gray(64)),
+                },
+            ],
+        }
+    }
+
+    /// The fill's colour, or its gradient as a swatch, where picking a colour makes it solid.
     fn color_button(ui: &mut Ui, fill: &mut Fill) -> bool {
+        if fill.r#type == GRADIENT_FILL
+            && let Some(gradient) = &fill.gradient
+        {
+            gradient_swatch(ui, gradient);
+
+            return false;
+        }
+
         let mut color = color_from_css(&fill.color);
         let changed = color_field::color_field(ui, &mut color).changed();
 
@@ -954,6 +1113,51 @@ impl FontPanel {
             ..Default::default()
         }
     }
+}
+
+/// A gradient painted where a colour button would be, left to right.
+fn gradient_swatch(ui: &mut Ui, gradient: &sbf::Gradient) {
+    const STRIPS: usize = 32;
+    let (rect, _) = ui.allocate_exact_size(ui.spacing().interact_size, egui::Sense::hover());
+    let mut stops: Vec<(f32, egui::Color32)> = gradient
+        .palette
+        .iter()
+        .map(|stop| (stop.offset, color_from_css(&stop.color)))
+        .collect();
+    stops.sort_by(|first, second| first.0.total_cmp(&second.0));
+    let color_at = |share: f32| {
+        let after = stops.iter().position(|(offset, _)| *offset >= share);
+
+        match after {
+            Some(0) | None => stops
+                .get(after.unwrap_or(stops.len().saturating_sub(1)))
+                .map_or(egui::Color32::BLACK, |(_, color)| *color),
+            Some(index) => {
+                let ((start, from), (end, to)) = (stops[index - 1], stops[index]);
+                let blend = (share - start) / (end - start).max(f32::EPSILON);
+
+                from.lerp_to_gamma(to, blend)
+            }
+        }
+    };
+    let strip_width = rect.width() / STRIPS as f32;
+
+    for strip in 0..STRIPS {
+        let left = rect.left() + strip as f32 * strip_width;
+        let strip_rect = egui::Rect::from_min_max(
+            egui::pos2(left, rect.top()),
+            egui::pos2(left + strip_width + 0.5, rect.bottom()),
+        );
+        let share = (strip as f32 + 0.5) / STRIPS as f32;
+        ui.painter().rect_filled(strip_rect, 0.0, color_at(share));
+    }
+
+    ui.painter().rect_stroke(
+        rect,
+        ui.visuals().widgets.inactive.corner_radius,
+        (2.0, ui.visuals().widgets.inactive.bg_fill),
+        egui::StrokeKind::Outside,
+    );
 }
 
 /// Names a screen for people, like `fenix843mm, 416×416` or `a 454×454 screen`.

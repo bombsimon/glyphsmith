@@ -102,8 +102,8 @@ fn unsupported(project: &Project) -> Vec<&'static str> {
             fills
                 .into_iter()
                 .flatten()
-                .any(|fill| fill.r#type != crate::bmfont::SOLID_FILL),
-            "gradient and pattern fills",
+                .any(|fill| fill.r#type > crate::bmfont::GRADIENT_FILL),
+            "pattern fills",
         ),
         (layout.page > 1, "several pages"),
         (

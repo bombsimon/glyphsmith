@@ -94,9 +94,10 @@ y = 0.7
 ```
 
 A font's settings are `sources` (`{ installed = … }` or `{ file = … }`),
-`text`, `size`, `line_height`, `sharpness`, `color`, `stroke` (`{ color,
-width, placement, join }` or `false`), `shadow` and `inner_shadow` (`{ color,
-blur, x_offset, y_offset }` or `false`), `spacing`, `padding`, `page_size` (`{
+`text`, `size`, `line_height`, `sharpness`, `color`, `gradient` (`{ type,
+angle, stops }` or `false`), `stroke` (`{ color, width, placement, join,
+gradient }` or `false`), `shadow` and `inner_shadow` (`{ color, blur,
+x_offset, y_offset }` or `false`), `spacing`, `padding`, `page_size` (`{
 width, height, fixed }` or `false`), `grid_columns`, `trim`, `x_offset`,
 `y_offset`, `x_advance`, `variations` and `glyphs`. Without `page_size` the
 page is packed as small as it goes. With one it's at most that size, or
@@ -107,15 +108,20 @@ in equal cells, that many to a row, like snowb's Ordered Grid, and 0 packs
 them. `trim = false` keeps each glyph in a box an em wide and from the
 ascender to the descender, with room for the stroke, like snowb's No Trim. A
 stroke's `join` is `round` unless set to `miter` or `bevel`, and has no cap,
-since glyph outlines are closed. A shadow is a blurred copy beneath each
-glyph, like snowb's, and since a page keeps only brightness, a black one adds
-nothing. An inner shadow shades the fill from its edges, beneath the stroke,
-which like snowb's gives way to it inside the glyph. A glyph group has
-`characters` (defaulting to its name when that's one character), offsets,
-`kerning` (pixels before each character named, like `{ V = -2 }`, with 0
-dropping an earlier pair), and optionally `font` and `letters` to draw from
-another source, one letter per character. `source = false` draws them from the
-font itself again. Groups apply in order, so a later one wins.
+since glyph outlines are closed. A gradient takes the place of a colour:
+`type` is `linear` (the default), running towards `angle` degrees clockwise
+from pointing right, or `radial`, and `stops` lists colours by where they
+fall, like `[{ at = 0, color = "#ffffff" }, { at = 1, color = "#606060" }]`.
+As in snowb, it spans each glyph's box, an advance wide and from the ascender
+to the descender. A shadow is a blurred copy beneath each glyph, like snowb's,
+and since a page keeps only brightness, a black one adds nothing. An inner
+shadow shades the fill from its edges, beneath the stroke, which like snowb's
+gives way to it inside the glyph. A glyph group has `characters` (defaulting
+to its name when that's one character), offsets, `kerning` (pixels before each
+character named, like `{ V = -2 }`, with 0 dropping an earlier pair), and
+optionally `font` and `letters` to draw from another source, one letter per
+character. `source = false` draws them from the font itself again. Groups
+apply in order, so a later one wins.
 
 A font writes `<output>/<name>.fnt`, declared in `fonts.xml` under its name in
 PascalCase, unless `outputs` names other files or ids. `outputs` is never
