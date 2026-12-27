@@ -3212,7 +3212,7 @@ outputs = ["date", { file = "date_large", id = "Big" }]
     fn refuses_no_pages_and_more_fraction_bits_than_snowb_has() {
         let error = |setting: &str| {
             let text = format!(
-                "output = \"out\"\n[fonts.time]\nsources = [{{ file = \"{}\" }}]\n\
+                "output = \"out\"\n[fonts.time]\nsources = [{{ file = '{}' }}]\n\
                  text = \"0\"\nsize = 20\n{setting}\n",
                 examples().join("fonts/ComicRelief-Regular.ttf").display()
             );
@@ -3239,7 +3239,7 @@ outputs = ["date", { file = "date_large", id = "Big" }]
         fs::write(folder.path().join("icons/star.png"), &star).unwrap();
         let font = |glyphs: &str| {
             format!(
-                "output = \"out\"\n[fonts.time]\nsources = [{{ file = \"{}\" }}]\n\
+                "output = \"out\"\n[fonts.time]\nsources = [{{ file = '{}' }}]\n\
                  text = \"01\"\nsize = 20\n{glyphs}\n\
                  [fonts.date]\nextends = \"time\"\n\
                  [fonts.date.glyphs.1]\nimage = false\n",
@@ -3312,7 +3312,7 @@ outputs = ["date", { file = "date_large", id = "Big" }]
         fs::write(folder.path().join("wood.png"), &image).unwrap();
         let font = |pattern: &str| {
             format!(
-                "output = \"out\"\n[fonts.time]\nsources = [{{ file = \"{}\" }}]\n\
+                "output = \"out\"\n[fonts.time]\nsources = [{{ file = '{}' }}]\n\
                  text = \"0\"\nsize = 20\n{pattern}\n",
                 examples().join("fonts/ComicRelief-Regular.ttf").display()
             )
