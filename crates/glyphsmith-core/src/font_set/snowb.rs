@@ -116,7 +116,13 @@ fn unsupported(project: &Project) -> Vec<&'static str> {
             style.render.as_ref().is_some_and(|render| render.mode != 0),
             "distance field rendering",
         ),
-        (!project.glyph_images.is_empty(), "glyph images"),
+        (
+            project
+                .glyph_images
+                .iter()
+                .any(|image| image.selected && !ImageFiles::is_png(&image.buffer)),
+            "glyph images that aren't PNG images",
+        ),
     ]
     .into_iter()
     .filter_map(|(found, name)| found.then_some(name))
@@ -157,6 +163,47 @@ mod tests {
     use crate::font_set::import::import;
     use crate::sbf::GlyphSource;
     use crate::test_support::sample_project;
+
+    #[test]
+    fn writes_png_glyph_images_beside_the_project_with_their_metrics() {
+        let folder = tempfile::tempdir().unwrap();
+        let star = tiny_skia::Pixmap::new(2, 2).unwrap().encode_png().unwrap();
+        let mut project = sample_project();
+        project.glyph_images.push(sbf::GlyphImage {
+            letter: "1".to_owned(),
+            buffer: star.clone(),
+            selected: true,
+            adjust_metric: Some(sbf::Metric {
+                x_advance: 4,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        // Only the selected image is drawn, so another for the same character is left be.
+        project.glyph_images.push(sbf::GlyphImage {
+            letter: "2".to_owned(),
+            buffer: b"GIF89a".to_vec(),
+            ..Default::default()
+        });
+        let clock = folder.path().join("clock.sbf");
+        fs::write(&clock, sbf::encode(&project)).unwrap();
+
+        let imported = import(&[clock], folder.path()).unwrap();
+        let path = folder.path().join("face.toml");
+        fs::write(&path, &imported.text).unwrap();
+        let set = FontSet::read(&path, &DeviceCatalog::default()).unwrap();
+
+        assert_eq!(
+            fs::read(folder.path().join("clock-0031.png")).unwrap(),
+            star
+        );
+        assert_eq!(imported.dropped, Vec::<String>::new());
+        assert_eq!(set.fonts[0].project.glyph_image('1').unwrap().buffer, star);
+        assert_eq!(
+            set.fonts[0].value(&["glyphs", "1", "x_advance"]),
+            Some(&toml::Value::Integer(4))
+        );
+    }
 
     #[test]
     fn writes_png_patterns_beside_the_project() {
@@ -217,7 +264,12 @@ mod tests {
     fn makes_a_font_of_each_file_and_says_what_it_left_out() {
         let folder = tempfile::tempdir().unwrap();
         let mut project = sample_project();
-        project.glyph_images.push(sbf::GlyphImage::default());
+        project.glyph_images.push(sbf::GlyphImage {
+            letter: "1".to_owned(),
+            buffer: b"GIF89a".to_vec(),
+            selected: true,
+            ..Default::default()
+        });
         let layout = project.layout.get_or_insert_default();
         layout.auto = false;
         layout.width = 300;
@@ -243,7 +295,10 @@ mod tests {
         fs::write(&path, &imported.text).unwrap();
         let set = FontSet::read(&path, &DeviceCatalog::default()).unwrap();
 
-        assert_eq!(imported.dropped, ["Big Clock.sbf: glyph images"]);
+        assert_eq!(
+            imported.dropped,
+            ["Big Clock.sbf: glyph images that aren't PNG images"]
+        );
         assert!(
             imported
                 .text

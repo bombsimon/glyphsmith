@@ -78,7 +78,8 @@ impl InspectorTab {
 /// What an inspector panel changed in the font being edited, on a copy of it.
 enum InspectorChange {
     Settings(Vec<FontEdit>, Project),
-    Glyphs(Project),
+    /// The glyphs as edited, with any images chosen for them.
+    Glyphs(Project, Vec<PathBuf>),
     /// Changes to the file the font's project can't show, like the screen presets.
     File(Vec<ProjectEdit>),
     /// Settings of `[defaults]`, as the edited defaults have them.
@@ -1113,6 +1114,7 @@ impl StudioApp {
                 }
                 InspectorTab::Glyph => {
                     let mut file_edits = Vec::new();
+                    let mut chosen_images = Vec::new();
                     let changed = self.glyph_panel.inspector(
                         ui,
                         &mut edited,
@@ -1120,12 +1122,13 @@ impl StudioApp {
                         font_names.names(),
                         self.built.as_ref(),
                         &mut file_edits,
+                        &mut chosen_images,
                     );
 
                     if !file_edits.is_empty() {
                         Some(InspectorChange::File(file_edits))
                     } else {
-                        changed.then(|| InspectorChange::Glyphs(edited))
+                        changed.then(|| InspectorChange::Glyphs(edited, chosen_images))
                     }
                 }
                 InspectorTab::Text => {
@@ -1373,7 +1376,9 @@ impl eframe::App for StudioApp {
         if let Some(change) = change.or(settings_change) {
             let stored = match change {
                 InspectorChange::Settings(edits, edited) => self.document.apply(&edits, &edited),
-                InspectorChange::Glyphs(edited) => self.document.apply_glyphs(&edited),
+                InspectorChange::Glyphs(edited, images) => {
+                    self.document.apply_glyphs(&edited, &images)
+                }
                 InspectorChange::File(edits) => edits
                     .iter()
                     .try_for_each(|edit| self.document.apply_project(edit)),

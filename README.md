@@ -306,6 +306,16 @@ In the studio, select the glyph and turn on **Draw from another font**. To
 reuse its settings, copy and paste them between glyphs, or type the characters
 under **Use for Other Glyphs**.
 
+A glyph can also be drawn from a PNG of its own, at the image's size and with
+its brightness as the glyph's. Choose one under **Image** in the Glyph tab, or
+name it in the group:
+
+```toml
+[fonts.time.glyphs.":"]
+image = "icons/star.png"   # relative to the project file
+x_advance = 4
+```
+
 ## Garmin Connect IQ
 
 The studio previews on the devices of your Connect IQ SDK, drawn with their own

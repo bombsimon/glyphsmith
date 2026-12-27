@@ -226,6 +226,35 @@ impl Project {
         self.glyphs.get_mut(key).expect("the glyph was just added")
     }
 
+    /// The image drawn in place of a character, as snowb picks it: the first one selected.
+    pub fn glyph_image(&self, letter: char) -> Option<&GlyphImage> {
+        let mut buffer = [0; 4];
+        let key: &str = letter.encode_utf8(&mut buffer);
+
+        self.glyph_images
+            .iter()
+            .find(|image| image.selected && image.letter == key)
+    }
+
+    /// Draws a character from a PNG, or from the font again with `None`.
+    pub fn set_glyph_image(&mut self, letter: char, png: Option<Vec<u8>>) {
+        let key = letter.to_string();
+        self.glyph_images.retain(|image| image.letter != key);
+
+        if let Some(buffer) = png {
+            let glyph = self.glyph(letter);
+            self.glyph_images.push(GlyphImage {
+                letter: key,
+                adjust_metric: glyph.and_then(|glyph| glyph.adjust_metric),
+                kerning: glyph.map(|glyph| glyph.kerning.clone()).unwrap_or_default(),
+                buffer,
+                file_type: "image/png".to_owned(),
+                selected: true,
+                ..Default::default()
+            });
+        }
+    }
+
     fn font_count(&self) -> usize {
         self.font().map_or(0, |font| font.fonts.len())
     }

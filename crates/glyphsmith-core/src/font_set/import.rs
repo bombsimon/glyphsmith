@@ -52,6 +52,38 @@ fn write_patterns(
     Ok(())
 }
 
+/// Writes the PNG glyph images snowb draws into `folder`, and makes each character's
+/// offsets and kerning those of its image, as snowb measures it by the image.
+fn write_glyph_images(
+    project: &mut Project,
+    name: &str,
+    folder: &Path,
+    images: &mut ImageFiles,
+) -> Result<(), FontSetError> {
+    let characters: Vec<char> = project.characters().collect();
+
+    for letter in characters {
+        let Some(image) = project
+            .glyph_image(letter)
+            .filter(|image| ImageFiles::is_png(&image.buffer))
+            .cloned()
+        else {
+            continue;
+        };
+
+        images.write_new(
+            folder,
+            &format!("{name}-{:04x}", u32::from(letter)),
+            &image.buffer,
+        )?;
+        let glyph = project.glyph_mut(letter);
+        glyph.adjust_metric = image.adjust_metric;
+        glyph.kerning = image.kerning;
+    }
+
+    Ok(())
+}
+
 /// The file extensions [`import`] reads.
 pub const EXTENSIONS: [&str; 2] = ["sbf", "fnt"];
 
@@ -74,7 +106,7 @@ pub fn import(paths: &[PathBuf], folder: &Path) -> Result<Imported, FontSetError
         let is_fnt = path
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("fnt"));
-        let (project, left_out) = if is_fnt {
+        let (mut project, left_out) = if is_fnt {
             fnt::read_project(path)?
         } else {
             snowb::read_project(path, folder)?
@@ -101,6 +133,7 @@ pub fn import(paths: &[PathBuf], folder: &Path) -> Result<Imported, FontSetError
         }
 
         write_patterns(&project, &name, folder, &mut images)?;
+        write_glyph_images(&mut project, &name, folder, &mut images)?;
         let mut font = toml_edit::Table::new();
 
         if let Some(screen) = project

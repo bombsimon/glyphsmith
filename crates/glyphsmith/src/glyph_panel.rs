@@ -1,6 +1,8 @@
 //! Picking a glyph and adjusting it, including drawing it from another font.
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
 
 use eframe::egui::{self, ComboBox, DragValue, Ui, Vec2, vec2};
 use glyphsmith_core::character;
@@ -30,6 +32,8 @@ pub struct GlyphPanel {
     apply_result: Option<(char, String)>,
     /// The character typed to kern the selected glyph against.
     kerning_next: String,
+    /// Why the image last chosen can't draw the glyph, with the glyph it was chosen for.
+    image_error: Option<(char, String)>,
 }
 
 impl GlyphPanel {
@@ -42,6 +46,7 @@ impl GlyphPanel {
             apply_letters: String::new(),
             apply_result: None,
             kerning_next: String::new(),
+            image_error: None,
         }
     }
 
@@ -54,7 +59,9 @@ impl GlyphPanel {
     ///
     /// `font` tells which glyph group of the project file an edit goes into.
     ///
-    /// Renaming the glyph group, or changing which characters it sets, goes to `file_edits`.
+    /// Renaming the glyph group, or changing which characters it sets, goes to `file_edits`,
+    /// and an image chosen to draw the glyph to `chosen_images`, for the file to name.
+    #[allow(clippy::too_many_arguments)]
     pub fn inspector(
         &mut self,
         ui: &mut Ui,
@@ -63,6 +70,7 @@ impl GlyphPanel {
         font_names: &[String],
         built: Option<&BuiltFont>,
         file_edits: &mut Vec<ProjectEdit>,
+        chosen_images: &mut Vec<PathBuf>,
     ) -> bool {
         let Some(letter) = self
             .selected
@@ -81,6 +89,10 @@ impl GlyphPanel {
                 group_settings(ui, font, &group, file_edits);
             });
         }
+
+        theme::section(ui, "Image", |ui| {
+            changed |= self.image(ui, project, letter, chosen_images);
+        });
 
         let glyph = project.glyph_mut(letter);
 
@@ -101,6 +113,73 @@ impl GlyphPanel {
         theme::section(ui, "Use for Other Glyphs", |ui| {
             changed |= self.apply_to_others(ui, project, letter);
         });
+
+        changed
+    }
+
+    /// A PNG to draw the glyph from in place of its font, to choose or remove.
+    fn image(
+        &mut self,
+        ui: &mut Ui,
+        project: &mut Project,
+        letter: char,
+        chosen_images: &mut Vec<PathBuf>,
+    ) -> bool {
+        let mut changed = false;
+        let size = project.glyph_image(letter).map(|image| {
+            match tiny_skia::Pixmap::decode_png(&image.buffer) {
+                Ok(image) => format!("{} × {} px", image.width(), image.height()),
+                Err(_) => "Unreadable".to_owned(),
+            }
+        });
+
+        theme::property_row(ui, "", |ui| {
+            if ui
+                .button("Choose…")
+                .on_hover_text("Draw the glyph from a PNG instead of a font")
+                .clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("PNG image", &["png"])
+                    .pick_file()
+            {
+                match fs::read(&path) {
+                    Ok(bytes) if tiny_skia::Pixmap::decode_png(&bytes).is_ok() => {
+                        project.set_glyph_image(letter, Some(bytes));
+                        chosen_images.push(path);
+                        self.image_error = None;
+                        changed = true;
+                    }
+                    Ok(_) => {
+                        self.image_error =
+                            Some((letter, format!("{} isn't a PNG image", path.display())));
+                    }
+                    Err(error) => {
+                        self.image_error = Some((
+                            letter,
+                            format!("Could not read {}: {error}", path.display()),
+                        ));
+                    }
+                }
+            }
+
+            if size.is_some() && ui.button("Remove").clicked() {
+                project.set_glyph_image(letter, None);
+                changed = true;
+            }
+
+            if let Some(size) = &size {
+                ui.label(size);
+            }
+        });
+
+        if let Some((_, error)) = self.image_error.as_ref().filter(|(at, _)| *at == letter) {
+            theme::caption(ui, error);
+        } else if size.is_some() {
+            theme::caption(
+                ui,
+                "Drawn as the image is, its brightness the glyph's. Adjust and Kerning still apply.",
+            );
+        }
 
         changed
     }

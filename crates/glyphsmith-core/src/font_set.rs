@@ -365,6 +365,16 @@ struct GlyphGroup {
     /// `false` draws the characters from the font itself again, dropping an earlier source.
     #[serde(default)]
     source: Option<bool>,
+    /// A PNG drawn in place of each character, or `false` to drop one an earlier group set.
+    #[serde(default)]
+    image: Option<GlyphImageChoice>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum GlyphImageChoice {
+    Off(bool),
+    File(String),
 }
 
 /// A text on the face preview, drawn in the font with this `fonts.xml` id.
@@ -542,7 +552,9 @@ fn unlisted_value(path: &[&str]) -> Option<toml::Value> {
             _,
             "x_offset" | "y_offset" | "x_advance" | "rotation",
         ] => zero(),
-        ["glyphs", _, "flip_horizontal" | "flip_vertical"] => Some(toml::Value::Boolean(false)),
+        ["glyphs", _, "flip_horizontal" | "flip_vertical" | "image"] => {
+            Some(toml::Value::Boolean(false))
+        }
         _ => None,
     }
 }
@@ -1204,14 +1216,27 @@ impl FontSettings {
         });
 
         for (group_name, group) in &self.glyphs {
-            let group: GlyphGroup = group.clone().try_into().map_err(|error| {
-                invalid(format!(
-                    "{}: {error}",
-                    field(&format!("glyphs.{group_name}"))
-                ))
-            })?;
+            let group_field = field(&format!("glyphs.{group_name}"));
+            let group: GlyphGroup = group
+                .clone()
+                .try_into()
+                .map_err(|error| invalid(format!("{group_field}: {error}")))?;
+            let image = match &group.image {
+                Some(GlyphImageChoice::File(image)) => Some(Some(images.read(
+                    folder,
+                    image,
+                    &format!("{group_field}.image"),
+                )?)),
+                Some(GlyphImageChoice::Off(false)) => Some(None),
+                Some(GlyphImageChoice::Off(true)) => {
+                    return Err(invalid(format!(
+                        "{group_field}.image is true, expected a PNG file name or false"
+                    )));
+                }
+                None => None,
+            };
             group
-                .apply(group_name, &mut project, &self.sources)
+                .apply(group_name, &mut project, &self.sources, image.as_ref())
                 .map_err(|error| {
                     invalid(format!(
                         "{}: {error}",
@@ -1542,11 +1567,14 @@ impl SourceChoice {
 }
 
 impl GlyphGroup {
+    /// Gives the group's characters its settings, with `image` the PNG to draw them from, or
+    /// `Some(None)` to draw them from the font again.
     fn apply(
         &self,
         name: &str,
         project: &mut Project,
         sources: &[SourceChoice],
+        image: Option<&Option<Vec<u8>>>,
     ) -> Result<(), String> {
         let characters: Vec<char> = match &self.characters {
             Some(characters) => characters.chars().collect(),
@@ -1623,6 +1651,10 @@ impl GlyphGroup {
                     flip_vertical: self.flip_vertical,
                     rotation: self.rotation,
                 });
+            }
+
+            if let Some(image) = image {
+                project.set_glyph_image(character, image.clone());
             }
         }
 
@@ -1927,9 +1959,12 @@ impl FontSetDocument {
     ) -> Result<(), FontSetError> {
         let fonts = project.font().map_or(&[][..], |font| font.fonts.as_slice());
         let source_names: Vec<String> = fonts.iter().map(source_name).collect();
+        let image = project
+            .glyph_image(character)
+            .and_then(|image| self.set.images.name_of(&image.buffer));
         let state = project
             .glyph(character)
-            .map(|glyph| glyph_state(glyph, &source_names))
+            .map(|glyph| glyph_state(glyph, image, &source_names))
             .unwrap_or_default();
         let font = &self.set.fonts[index];
         let group = font.glyph_group(character);
@@ -2659,6 +2694,15 @@ fn font_files_mut(item: &mut toml_edit::Item) -> Vec<&mut toml_edit::Value> {
                     .filter_map(|source| source.get_mut("file")),
             ),
             "pattern" => paths.extend(pattern_image_mut(value)),
+            "glyphs" => paths.extend(
+                value
+                    .as_table_like_mut()
+                    .into_iter()
+                    .flat_map(|groups| groups.iter_mut())
+                    .filter_map(|(_, group)| group.as_table_like_mut()?.get_mut("image"))
+                    .filter_map(toml_edit::Item::as_value_mut)
+                    .filter(|image| image.is_str()),
+            ),
             "stroke" => paths.extend(
                 value
                     .as_table_like_mut()
@@ -2850,7 +2894,15 @@ fn settings_table(project: &Project, folder: &Path, images: &ImageFiles) -> toml
     let glyphs: toml::Table = project
         .glyphs
         .iter()
-        .map(|(key, glyph)| (key.clone(), glyph_state(glyph, &source_names)))
+        .map(|(key, glyph)| {
+            let image = key
+                .chars()
+                .next()
+                .and_then(|letter| project.glyph_image(letter))
+                .and_then(|image| images.name_of(&image.buffer));
+
+            (key.clone(), glyph_state(glyph, image, &source_names))
+        })
         .filter(|(_, state)| !state.is_empty())
         .map(|(key, state)| (key, toml::Value::Table(state)))
         .collect();
@@ -2904,8 +2956,17 @@ fn source_name(font: &FontResource) -> String {
 }
 
 /// A glyph's settings as a glyph group writes them, leaving out those at their defaults.
-fn glyph_state(glyph: &crate::sbf::GlyphFont, source_names: &[String]) -> toml::Table {
+fn glyph_state(
+    glyph: &crate::sbf::GlyphFont,
+    image: Option<&str>,
+    source_names: &[String],
+) -> toml::Table {
     let mut state = toml::Table::new();
+
+    if let Some(image) = image {
+        state.insert("image".to_owned(), toml::Value::String(image.to_owned()));
+    }
+
     let metric = glyph.adjust_metric.unwrap_or_default();
 
     for (key, value) in [
@@ -3096,6 +3157,80 @@ outputs = ["date", { file = "date_large", id = "Big" }]
             message("output = \"out\"\n[fonts.time]\ntext = \"0\"\nsize = 20\npage_size = true\n")
                 .contains("fonts.time.page_size needs a size")
         );
+    }
+
+    #[test]
+    fn draws_glyphs_from_images_and_writes_back_their_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let star = Pixmap::new(4, 3).unwrap().encode_png().unwrap();
+        fs::create_dir(folder.path().join("icons")).unwrap();
+        fs::write(folder.path().join("icons/star.png"), &star).unwrap();
+        let font = |glyphs: &str| {
+            format!(
+                "output = \"out\"\n[fonts.time]\nsources = [{{ file = \"{}\" }}]\n\
+                 text = \"01\"\nsize = 20\n{glyphs}\n\
+                 [fonts.date]\nextends = \"time\"\n\
+                 [fonts.date.glyphs.1]\nimage = false\n",
+                examples().join("fonts/ComicRelief-Regular.ttf").display()
+            )
+        };
+        let read = |glyphs: &str| {
+            FontSetDocument::from_text(
+                &font(glyphs),
+                folder.path().to_path_buf(),
+                &DeviceCatalog::default(),
+            )
+        };
+        let mut document =
+            read("[fonts.time.glyphs.1]\nimage = \"icons/star.png\"\nx_advance = 2").unwrap();
+        let time = document.set().fonts[0].project.clone();
+        let date = &document.set().fonts[1].project;
+
+        assert_eq!(time.glyph_image('1').unwrap().buffer, star);
+        assert_eq!(time.glyph_image('0'), None);
+        assert_eq!(date.glyph_image('1'), None);
+        assert!(
+            read("[fonts.time.glyphs.1]\nimage = \"gone.png\"")
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("glyphs.1.image gone.png can't be read")
+        );
+        assert!(
+            read("[fonts.time.glyphs.1]\nimage = true")
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("expected a PNG file name or false")
+        );
+
+        // Editing the glyph keeps its image, and saving elsewhere moves the path along.
+        let mut edited = time.clone();
+        edited
+            .glyph_mut('1')
+            .adjust_metric
+            .as_mut()
+            .unwrap()
+            .x_advance = 3;
+        document.set_glyph(0, '1', &edited).unwrap();
+        let moved = folder.path().join("moved");
+        fs::create_dir(&moved).unwrap();
+        document.save_as(&moved.join("face.toml")).unwrap();
+
+        assert!(
+            document
+                .text()
+                .contains("[fonts.time.glyphs.1]\nimage = \"../icons/star.png\"\nx_advance = 3"),
+            "{}",
+            document.text()
+        );
+
+        // Dropping the image draws the character from the font again.
+        let mut plain = time;
+        plain.set_glyph_image('1', None);
+        document.set_glyph(0, '1', &plain).unwrap();
+
+        assert_eq!(document.set().fonts[0].project.glyph_image('1'), None);
     }
 
     #[test]

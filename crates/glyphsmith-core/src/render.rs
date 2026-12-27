@@ -368,6 +368,38 @@ impl RenderedGlyph {
         self.width == 0 || self.height == 0
     }
 
+    /// An image drawn as a glyph as it is, from the pen and the top of the line, cut to its
+    /// ink unless `trim` is off, as snowb draws glyph images.
+    pub fn from_image(letter: char, image: &Pixmap, trim: bool) -> Self {
+        let advance = image.width() as f32;
+        let bounds = if trim {
+            GlyphRenderer::ink_bounds(image)
+        } else {
+            Some((0, 0, image.width(), image.height()))
+        };
+        let Some((left, top, width, height)) = bounds else {
+            return Self::empty(letter, advance);
+        };
+        let coverage = image
+            .pixels()
+            .chunks_exact(image.width() as usize)
+            .skip(top as usize)
+            .take(height as usize)
+            .flat_map(|row| &row[left as usize..(left + width) as usize])
+            .map(|pixel| GlyphRenderer::brightness(*pixel))
+            .collect();
+
+        Self {
+            letter,
+            width,
+            height,
+            coverage,
+            x_offset: left as i32,
+            y_offset: top as i32,
+            advance,
+        }
+    }
+
     /// The glyph in a box at least as large as `cell`, from the pen position and the top of
     /// the line, with ink outside it kept, like snowb's No Trim.
     pub fn untrimmed(&self, cell: Cell) -> Self {
@@ -1246,6 +1278,32 @@ mod tests {
         assert!(pairs.iter().any(|(first, _)| *first < 40));
         // One 8 by 4 pixel corner of stripes, which the glyph's ink doesn't reach.
         assert!(render(patterned(false), '0', None).is_empty());
+    }
+
+    #[test]
+    fn draws_an_image_as_a_glyph_cut_to_its_ink() {
+        let mut image = Pixmap::new(6, 5).unwrap();
+        image.pixels_mut()[2 * 6 + 3] = Color::WHITE.premultiply().to_color_u8();
+        image.pixels_mut()[3 * 6 + 4] = Color::from_rgba8(255, 255, 255, 128)
+            .premultiply()
+            .to_color_u8();
+
+        let trimmed = RenderedGlyph::from_image('★', &image, true);
+        let whole = RenderedGlyph::from_image('★', &image, false);
+
+        assert_eq!(
+            (
+                trimmed.width,
+                trimmed.height,
+                trimmed.x_offset,
+                trimmed.y_offset
+            ),
+            (2, 2, 3, 2)
+        );
+        assert_eq!(trimmed.coverage, [255, 0, 0, 128]);
+        assert_eq!(trimmed.advance, 6.0);
+        assert_eq!((whole.width, whole.height, whole.x_offset), (6, 5, 0));
+        assert!(RenderedGlyph::from_image(' ', &Pixmap::new(4, 4).unwrap(), true).is_empty());
     }
 
     #[test]

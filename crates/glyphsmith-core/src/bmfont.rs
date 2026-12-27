@@ -422,13 +422,25 @@ impl<'a> BitmapFontBuilder<'a> {
 
         for letter in self.project.characters() {
             let stored = self.project.glyph(letter);
-
-            match renderer.render(letter, stored.and_then(|glyph| glyph.source.as_ref())) {
-                Ok(glyph) => entries.push(CharEntry {
-                    glyph: match untrimmed_cell {
+            let rendered = match self.project.glyph_image(letter) {
+                // Drawn as the image is, its own size whether trimmed or not, as in snowb.
+                Some(image) => Pixmap::decode_png(&image.buffer)
+                    .map(|image| {
+                        RenderedGlyph::from_image(letter, &image, untrimmed_cell.is_none())
+                    })
+                    .map_err(|error| format!("its image can't be read: {error}")),
+                None => renderer
+                    .render(letter, stored.and_then(|glyph| glyph.source.as_ref()))
+                    .map(|glyph| match untrimmed_cell {
                         Some(cell) => glyph.untrimmed(cell),
                         None => glyph,
-                    },
+                    })
+                    .map_err(|error| error.to_string()),
+            };
+
+            match rendered {
+                Ok(glyph) => entries.push(CharEntry {
+                    glyph,
                     x: 0,
                     y: 0,
                     adjust: Self::adjustment(
@@ -934,6 +946,33 @@ mod tests {
         assert_eq!(after.x_offset, before.x_offset + 2 - extra_padding as i32);
         assert_eq!(after.y_offset, before.y_offset - 4 - extra_padding as i32);
         assert_eq!(after.x_advance, before.x_advance + 5);
+    }
+
+    #[test]
+    fn draws_a_character_from_its_image_with_the_glyph_s_adjustments() {
+        let mut image = Pixmap::new(10, 8).unwrap();
+        let mut white = tiny_skia::Paint::default();
+        white.set_color(tiny_skia::Color::WHITE);
+        image.fill_rect(
+            tiny_skia::Rect::from_xywh(2.0, 1.0, 3.0, 3.0).unwrap(),
+            &white,
+            tiny_skia::Transform::identity(),
+            None,
+        );
+        let mut project = sample_project();
+        let padding = project.layout.as_ref().unwrap().padding;
+        project.glyph_mut('1').adjust_metric = Some(Metric {
+            x_advance: 1,
+            ..Default::default()
+        });
+        project.set_glyph_image('1', Some(image.encode_png().unwrap()));
+
+        let (font, _, _) = build(&project);
+        let glyph = font.glyph('1').unwrap();
+
+        assert_eq!(glyph.width as i32, 3 + 2 * padding);
+        assert_eq!(glyph.x_offset, 2 - padding);
+        assert_eq!(glyph.x_advance, 10 + 1);
     }
 
     #[test]

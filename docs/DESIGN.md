@@ -125,8 +125,13 @@ way to it inside the glyph. A glyph group has `characters` (defaulting to its
 name when that's one character), offsets, `kerning` (pixels before each
 character named, like `{ V = -2 }`, with 0 dropping an earlier pair), and
 optionally `font` and `letters` to draw from another source, one letter per
-character. `source = false` draws them from the font itself again. Groups
-apply in order, so a later one wins.
+character. `source = false` draws them from the font itself again. `image`
+names a PNG to draw them from instead, as snowb's glyph images do: placed from
+the pen and the top of the line at its own size, cut to its ink unless `trim`
+is off, its brightness the glyph's, and none of the font's styling applied.
+`image = false` drops an earlier one. A snowb file's selected PNG glyph images
+are written beside the project when imported, with their offsets and kerning.
+Groups apply in order, so a later one wins.
 
 A font writes `<output>/<name>.fnt`, declared in `fonts.xml` under its name in
 PascalCase, unless `outputs` names other files or ids. `outputs` is never

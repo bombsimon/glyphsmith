@@ -202,16 +202,30 @@ impl Document {
     }
 
     /// Writes every glyph `edited` changed into the font being edited.
-    pub fn apply_glyphs(&mut self, edited: &Project) -> Result<()> {
+    pub fn apply_glyphs(&mut self, edited: &Project, chosen_images: &[PathBuf]) -> Result<()> {
+        let image = |project: &Project, letter: char| {
+            project
+                .glyph_image(letter)
+                .map(|image| image.buffer.clone())
+        };
         let changed: Vec<char> = edited
             .glyphs
             .iter()
-            .filter(|(letter, glyph)| self.project.glyphs.get(*letter) != Some(glyph))
-            .filter_map(|(letter, _)| letter.chars().next())
+            .filter_map(|(key, glyph)| Some((key.chars().next()?, key, glyph)))
+            .filter(|(letter, key, glyph)| {
+                self.project.glyphs.get(*key) != Some(glyph)
+                    || image(&self.project, *letter) != image(edited, *letter)
+            })
+            .map(|(letter, _, _)| letter)
             .collect();
-        let result = changed
-            .into_iter()
-            .try_for_each(|letter| self.file.set_glyph(self.active, letter, edited));
+        let result = chosen_images
+            .iter()
+            .try_for_each(|path| self.file.add_image(path))
+            .and_then(|()| {
+                changed
+                    .into_iter()
+                    .try_for_each(|letter| self.file.set_glyph(self.active, letter, edited))
+            });
 
         self.stored(result.map_err(Into::into))
     }
@@ -596,6 +610,35 @@ mod tests {
     }
 
     #[test]
+    fn draws_a_glyph_from_a_chosen_image_and_back_from_the_font() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("face.toml");
+        let image = folder.path().join("star.png");
+        let star = tiny_skia::Pixmap::new(2, 2).unwrap().encode_png().unwrap();
+        fs::write(&image, &star).unwrap();
+        fs::write(&path, FACE).unwrap();
+        let mut document = Document::open(&path, &DeviceCatalog::default()).unwrap();
+        let mut edited = document.project.clone();
+        edited.set_glyph_image('1', Some(star.clone()));
+
+        document.apply_glyphs(&edited, &[image]).unwrap();
+
+        let image_of = |document: &Document| {
+            document.file.set().fonts[0]
+                .value(&["glyphs", "1", "image"])
+                .cloned()
+        };
+        assert_eq!(image_of(&document), Some(string("star.png")));
+        assert_eq!(document.project.glyph_image('1').unwrap().buffer, star);
+
+        edited.set_glyph_image('1', None);
+        document.apply_glyphs(&edited, &[]).unwrap();
+
+        assert_eq!(image_of(&document), None);
+        assert_eq!(document.project.glyph_image('1'), None);
+    }
+
+    #[test]
     fn writes_only_the_settings_an_edit_names() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("face.toml");
@@ -631,7 +674,7 @@ mod tests {
             .get_or_insert_default()
             .y_offset = 3;
 
-        document.apply_glyphs(&edited).unwrap();
+        document.apply_glyphs(&edited, &[]).unwrap();
 
         assert!(
             document.file.text().contains("[fonts.time.glyphs.1]"),
