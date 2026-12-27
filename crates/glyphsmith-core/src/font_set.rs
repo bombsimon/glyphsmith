@@ -1271,6 +1271,12 @@ pub struct FontSetSnapshot {
     folder: PathBuf,
 }
 
+impl FontSetSnapshot {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
 impl FontSetDocument {
     pub fn open(path: &Path, catalog: &DeviceCatalog) -> Result<Self, FontSetError> {
         let folder = path.parent().unwrap_or(Path::new("")).to_path_buf();
@@ -1317,8 +1323,13 @@ impl FontSetDocument {
     }
 
     pub fn snapshot(&self) -> FontSetSnapshot {
+        self.snapshot_of(self.text())
+    }
+
+    /// The project as `text` has it, with paths starting from the folder the project is in.
+    pub fn snapshot_of(&self, text: String) -> FontSetSnapshot {
         FontSetSnapshot {
-            text: self.text(),
+            text,
             folder: self.folder.clone(),
         }
     }

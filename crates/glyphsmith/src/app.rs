@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Frame, Id, Key, Margin, RichText, ScrollArea, Sense, TextEdit, ThemePreference, Ui, Vec2,
@@ -21,7 +22,7 @@ use glyphsmith_core::target::ExportTarget;
 use crate::atlas::BuiltFont;
 use crate::color_field;
 use crate::command_line_tool;
-use crate::document::{Document, FontChange, ProjectEdit, project_path};
+use crate::document::{DiskChange, Document, FontChange, ProjectEdit, project_path};
 use crate::font_names::FontNames;
 use crate::font_panel::{FontContext, FontEdit, FontPanel};
 use crate::glyph_panel::GlyphPanel;
@@ -200,7 +201,12 @@ pub struct StudioApp {
     screenshot: Option<Screenshot>,
     appearance: ThemePreference,
     recent_projects: RecentProjects,
+    /// When the project file was last looked at for changes made outside the studio.
+    disk_checked: Instant,
 }
+
+/// How often the project file is looked at for changes made outside the studio.
+const DISK_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 impl StudioApp {
     pub fn new(
@@ -242,6 +248,7 @@ impl StudioApp {
             screenshot: None,
             appearance,
             recent_projects,
+            disk_checked: Instant::now(),
         };
         app.menu.show_appearance(appearance);
         app.menu.show_recent(&app.recent_projects.labels());
@@ -759,6 +766,41 @@ impl StudioApp {
         }
     }
 
+    /// Opens the project again when its file changed outside the studio, or warns that saving
+    /// would write over that change.
+    fn follow_disk(&mut self, ui: &Ui) {
+        ui.ctx().request_repaint_after(DISK_CHECK_INTERVAL);
+
+        // Reloading under a drag or typing would leave it changing something else.
+        if self.disk_checked.elapsed() < DISK_CHECK_INTERVAL || is_changing(ui.ctx()) {
+            return;
+        }
+
+        self.disk_checked = Instant::now();
+        let screen_before = self.document.file.set().preview_screen.clone();
+        let name = self.document.file_name();
+
+        match self.document.follow_disk() {
+            Ok(DiskChange::Unchanged) => {}
+            Ok(DiskChange::Reloaded) => {
+                self.show_restored_project(screen_before.as_ref());
+                self.status = Some(Status::Info(format!(
+                    "Reloaded {name}, which changed on disk"
+                )));
+            }
+            Ok(DiskChange::Conflict) => {
+                self.status = Some(Status::Warning(format!(
+                    "{name} changed on disk. Saving writes over that change."
+                )));
+            }
+            Err(error) => {
+                self.status = Some(Status::Error(format!(
+                    "{name} changed on disk but could not be reloaded: {error:#}"
+                )));
+            }
+        }
+    }
+
     /// Shows the project after undoing or redoing, on another screen only when the step
     /// changed the one the project names.
     fn show_restored_project(&mut self, screen_before: Option<&ReferenceScreen>) {
@@ -1216,6 +1258,7 @@ impl eframe::App for StudioApp {
         self.finish_face_build(ui);
         self.start_face_build(ui);
 
+        self.follow_disk(ui);
         self.update_title(ui);
 
         let panel_frame = Frame::side_top_panel(ui.style());

@@ -252,7 +252,9 @@ glyphsmith face.toml          # open a project
   it show in the status bar.
 
 Every change to the project can be undone. An edit only writes the setting it
-changed, so comments and the order of the file stay as they are.
+changed, so comments and the order of the file stay as they are. When the file
+changes on disk, say from an agent or git, the studio reloads it, or warns you
+instead if you have unsaved changes.
 
 ## Command line
 

@@ -1,6 +1,8 @@
 //! The open project, the font being edited in it, and reading and writing it to disk.
 
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use glyphsmith_core::device::DeviceCatalog;
@@ -48,6 +50,16 @@ fn keys(path: &[String]) -> Vec<&str> {
     path.iter().map(String::as_str).collect()
 }
 
+/// What happened to the project file on disk since it was last opened, saved or looked at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskChange {
+    Unchanged,
+    /// It changed and was opened again, as nothing here was unsaved.
+    Reloaded,
+    /// It changed while this has unsaved changes, which saving would write over it.
+    Conflict,
+}
+
 pub struct Document {
     /// The font being edited, as the file builds it. Panels edit a copy of it.
     pub project: Project,
@@ -64,6 +76,8 @@ pub struct Document {
     saved: Option<FontSetSnapshot>,
     /// Where an unsaved import keeps the font files it wrote, which saving brings along.
     staging: Option<tempfile::TempDir>,
+    /// When the file on disk last changed as far as this knows, to notice others editing it.
+    disk_modified: Option<SystemTime>,
 }
 
 impl Document {
@@ -74,8 +88,10 @@ impl Document {
     /// Opens a project, whose screens can be named by the devices in `catalog`.
     pub fn open(path: &Path, catalog: &DeviceCatalog) -> Result<Self> {
         let file = FontSetDocument::open(path, catalog)?;
+        let mut document = Self::editing(file, Some(path.to_path_buf()));
+        document.disk_modified = modified_time(path);
 
-        Ok(Self::editing(file, Some(path.to_path_buf())))
+        Ok(document)
     }
 
     /// Makes an unsaved project with a font for each `.sbf` or `.fnt` file, returning what the
@@ -106,6 +122,7 @@ impl Document {
             file,
             active: 0,
             staging: None,
+            disk_modified: None,
         }
     }
 
@@ -302,8 +319,45 @@ impl Document {
         self.saved = Some(written);
         self.path = Some(path.to_path_buf());
         self.has_unsaved_changes = false;
+        self.disk_modified = modified_time(path);
 
         Ok(())
+    }
+
+    /// Opens the project again when someone else, like an agent or git, changed its file, so
+    /// saving doesn't quietly write over them. Going back to before is a step to undo.
+    pub fn follow_disk(&mut self) -> Result<DiskChange> {
+        let Some(path) = self.path.clone() else {
+            return Ok(DiskChange::Unchanged);
+        };
+        let modified = modified_time(&path);
+
+        if modified.is_none() || modified == self.disk_modified {
+            return Ok(DiskChange::Unchanged);
+        }
+
+        self.disk_modified = modified;
+        let text =
+            fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+
+        if self.saved.as_ref().map(FontSetSnapshot::text) == Some(text.as_str()) {
+            return Ok(DiskChange::Unchanged);
+        }
+
+        if self.has_unsaved_changes {
+            return Ok(DiskChange::Conflict);
+        }
+
+        self.track_changes(true);
+        self.file.restore(&self.file.snapshot_of(text))?;
+        self.saved = Some(self.file.snapshot());
+        self.track_changes(true);
+        self.select_font(
+            self.active
+                .min(self.file.set().fonts.len().saturating_sub(1)),
+        );
+
+        Ok(DiskChange::Reloaded)
     }
 
     fn write_to(&mut self, path: &Path) -> Result<()> {
@@ -345,6 +399,12 @@ impl Document {
 }
 
 /// `path` ending in `.toml`, so the name a dialog returns is always a project.
+fn modified_time(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+}
+
 pub fn project_path(path: PathBuf) -> PathBuf {
     if path
         .extension()
@@ -628,6 +688,46 @@ mod tests {
         document.change_font(FontChange::Remove).unwrap();
         document.undo().unwrap();
         assert_eq!(document.font().name, "date");
+    }
+
+    /// Writes `text` as if someone else saved it later, since file times can be too coarse to
+    /// tell two quick writes apart.
+    fn write_later(path: &Path, text: &str) {
+        let before = fs::metadata(path).unwrap().modified().unwrap();
+        fs::write(path, text).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(before + std::time::Duration::from_secs(2))
+            .unwrap();
+    }
+
+    #[test]
+    fn follows_changes_on_disk_unless_it_has_unsaved_ones() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("face.toml");
+        fs::write(&path, FACE).unwrap();
+        let mut document = Document::open(&path, &DeviceCatalog::default()).unwrap();
+
+        assert_eq!(document.follow_disk().unwrap(), DiskChange::Unchanged);
+
+        write_later(&path, FACE);
+        assert_eq!(document.follow_disk().unwrap(), DiskChange::Unchanged);
+
+        write_later(&path, &FACE.replace("size = 80", "size = 96"));
+        assert_eq!(document.follow_disk().unwrap(), DiskChange::Reloaded);
+        assert_eq!(size(&document), 96);
+        assert!(!document.has_unsaved_changes);
+
+        assert!(document.undo().unwrap());
+        assert_eq!(size(&document), 80);
+        assert!(document.has_unsaved_changes);
+
+        write_later(&path, &FACE.replace("size = 80", "size = 120"));
+        assert_eq!(document.follow_disk().unwrap(), DiskChange::Conflict);
+        assert_eq!(size(&document), 80);
+        assert_eq!(document.follow_disk().unwrap(), DiskChange::Unchanged);
     }
 
     #[test]

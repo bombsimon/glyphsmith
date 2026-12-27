@@ -138,6 +138,11 @@ is let go, so a drag is one step. Steps made before saving in another folder
 get their paths moved along. The first save of an import starts over, since
 its temporary folder goes away.
 
+The studio looks at the file's modified time every second. When the text
+changed and nothing is unsaved, it reloads as a step to undo. With unsaved
+changes it only warns, since reloading would lose them and saving would
+overwrite the other edit.
+
 The inspector is about the font being edited: how it looks in its Font tab,
 and where it's built for and written to in its Export tab. What every font
 shares, the format, output folder, screen presets and `[defaults]`, is in a
