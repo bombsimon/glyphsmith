@@ -183,7 +183,7 @@ struct FontSettings {
     /// Glyphs in order in equal cells, this many to a row, rather than packed. 0 packs them.
     #[serde(default)]
     grid_columns: i32,
-    /// How many pages the glyphs are spread over. Only BMFont fonts have more than one.
+    /// How many pages the glyphs are spread over. Playdate fonts have only one.
     #[serde(default = "one_page")]
     pages: i32,
     /// How many bits of each advance and kerning amount are fractions of a pixel, like

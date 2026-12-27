@@ -913,7 +913,9 @@ impl FontPanel {
             layout.page = layout.page.max(1);
 
             theme::number_field(ui, DragValue::new(&mut layout.page).range(1..=64))
-                .on_hover_text("How many pages the glyphs are spread over, for BMFont fonts only")
+                .on_hover_text(
+                    "How many pages the glyphs are spread over. Playdate fonts have one.",
+                )
                 .changed()
         });
         let extensions = project.extensions.get_or_insert_default();

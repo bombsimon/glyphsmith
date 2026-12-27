@@ -136,7 +136,7 @@ pub struct BitmapFont {
     pub spacing: i32,
     pub line_height: i32,
     pub base: i32,
-    /// Always at least one. Only BMFont fonts have more.
+    /// Always at least one. Playdate fonts have only one.
     pub pages: Vec<Page>,
     /// Advances and kerning count `1 / 2^bits` pixels, as snowb's xFractional writes them, for
     /// engines that place glyphs finer than a pixel. 0 for whole pixels.
@@ -556,18 +556,17 @@ impl<'a> BitmapFontBuilder<'a> {
                 (glyph.width + 2 * padding, glyph.height + 2 * padding)
             })
             .collect();
-        let page_count = if target == ExportTarget::Bmfont {
-            layout.page.max(1) as usize
-        } else {
+        let page_count = if target == ExportTarget::Playdate {
             if layout.page > 1 {
-                // Connect IQ isn't known to read more, and a Playdate font is one image.
-                warnings.push(format!(
-                    "only BMFont fonts get several pages, so this {} font has one",
-                    target.label()
-                ));
+                warnings.push(
+                    "a Playdate font is one image, so it has one page however many are set"
+                        .to_owned(),
+                );
             }
 
             1
+        } else {
+            layout.page.max(1) as usize
         };
         let mut pages = Vec::with_capacity(page_count);
 
@@ -588,6 +587,9 @@ impl<'a> BitmapFontBuilder<'a> {
             pages.push((atlas.width, atlas.height));
         }
 
+        // A `.fnt` gives one size for every page, so each is as large as the largest.
+        let page_width = pages.iter().map(|(width, _)| *width).max().unwrap_or(1);
+        let page_height = pages.iter().map(|(_, height)| *height).max().unwrap_or(1);
         let metrics = VerticalMetrics::of(&faces[0], size);
         let line_height = (size * font.line_height).round() as i32;
         let mut glyphs: Vec<BitmapGlyph> = entries
@@ -605,12 +607,8 @@ impl<'a> BitmapFontBuilder<'a> {
             // Moving every glyph moves the baseline with them.
             base: (metrics.ascender.round() as i32 + global_adjust.y_offset)
                 .clamp(0, line_height.max(0)),
-            pages: pages
-                .into_iter()
-                .enumerate()
-                .map(|(index, (width, height))| {
-                    Self::page(&entries, index as u32, padding, width, height, target)
-                })
+            pages: (0..page_count as u32)
+                .map(|index| Self::page(&entries, index, padding, page_width, page_height, target))
                 .collect(),
             advance_fraction_bits: fraction_bits,
             glyphs,
@@ -1191,7 +1189,7 @@ mod tests {
     }
 
     #[test]
-    fn spreads_bmfont_glyphs_over_the_pages_asked_for() {
+    fn spreads_glyphs_over_the_pages_asked_for() {
         let mut project = sample_project();
         ExportTarget::Bmfont.set_on(&mut project);
         project.layout.get_or_insert_default().page = 3;
@@ -1207,6 +1205,20 @@ mod tests {
             ["comic.fnt", "comic_0.png", "comic_1.png", "comic_2.png"]
         );
         assert!(fnt.contains("pages=3"));
+        assert!(
+            font.pages.iter().all(
+                |page| (page.width, page.height) == (font.pages[0].width, font.pages[0].height)
+            )
+        );
+
+        for file in &files[1..] {
+            let page = Pixmap::decode_png(&file.contents).unwrap();
+            assert_eq!(
+                (page.width(), page.height()),
+                (font.pages[0].width, font.pages[0].height)
+            );
+        }
+
         assert!(fnt.contains("page id=2 file=\"comic_2.png\""));
         assert_eq!(
             inked
@@ -1237,15 +1249,19 @@ mod tests {
             .collect();
         assert!(pages.is_sorted(), "{pages:?}");
 
-        // Connect IQ isn't known to read more than one.
+        // Connect IQ reads several too, while a Playdate font is one image.
         ExportTarget::ConnectIq.set_on(&mut project);
         let watch = BitmapFontBuilder::new(&project).build().unwrap();
-        assert_eq!(watch.pages.len(), 1);
+        assert_eq!(watch.pages.len(), 3);
+        assert!(watch.warnings.is_empty(), "{:?}", watch.warnings);
+        ExportTarget::Playdate.set_on(&mut project);
+        let playdate = BitmapFontBuilder::new(&project).build().unwrap();
+        assert_eq!(playdate.pages.len(), 1);
         assert!(
-            watch
+            playdate
                 .warnings
                 .iter()
-                .any(|warning| warning.contains("several pages"))
+                .any(|warning| warning.contains("one image"))
         );
     }
 

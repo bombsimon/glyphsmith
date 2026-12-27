@@ -109,22 +109,22 @@ glyphs out in order in equal cells, that many to a row, like snowb's Ordered
 Grid, and 0 packs them. `pages` spreads the glyphs over that many pages,
 numbered `name_0.png` and on, like snowb's Page: a grid in order, a run on
 each page, and otherwise each glyph to the page with the least area so far,
-the tallest first. Only BMFont fonts get more than one, since Connect IQ isn't
-known to read them and a Playdate font is one image, and others warn and build
-one. `advance_fraction_bits` (0 to 7) writes advances and kerning in fractions
-of a pixel, times 2 to that power with `xFpBits` on the `common` line, like
-snowb's xFractional. That isn't part of the AngelCode format, so only engines
-that read it should get it, and like pages only BMFont fonts do. `trim =
-false` keeps each glyph in a box an em wide and from the ascender to the
-descender, with room for the stroke, like snowb's No Trim. A stroke's `join`
-is `round` unless set to `miter` or `bevel`, and has no cap, since glyph
-outlines are closed. A gradient takes the place of a colour: `type` is
-`linear` (the default), running towards `angle` degrees clockwise from
-pointing right, or `radial`, and `stops` lists colours by where they fall,
-like `[{ at = 0, color = "#ffffff" }, { at = 1, color = "#606060" }]`. As in
-snowb, it spans each glyph's box, an advance wide and from the ascender to the
-descender. A pattern takes the place of a colour too: a PNG named from the
-project file, drawn `scale` times its size from the pen and the top of the
+the tallest first. A `.fnt` gives one size for every page, so each is as large
+as the largest. Connect IQ reads several pages, while a Playdate font is one
+image, so a Playdate build warns and has one. `advance_fraction_bits` (0 to 7)
+writes advances and kerning in fractions of a pixel, times 2 to that power
+with `xFpBits` on the `common` line, like snowb's xFractional. That isn't part
+of the AngelCode format, so only engines that read it should get it, and only
+BMFont fonts do. `trim = false` keeps each glyph in a box an em wide and from
+the ascender to the descender, with room for the stroke, like snowb's No Trim.
+A stroke's `join` is `round` unless set to `miter` or `bevel`, and has no cap,
+since glyph outlines are closed. A gradient takes the place of a colour:
+`type` is `linear` (the default), running towards `angle` degrees clockwise
+from pointing right, or `radial`, and `stops` lists colours by where they
+fall, like `[{ at = 0, color = "#ffffff" }, { at = 1, color = "#606060" }]`.
+As in snowb, it spans each glyph's box, an advance wide and from the ascender
+to the descender. A pattern takes the place of a colour too: a PNG named from
+the project file, drawn `scale` times its size from the pen and the top of the
 line, and repeating as canvas names it, `repeat` (the default), `repeat-x`,
 `repeat-y` or `no-repeat`. A snowb file's PNG patterns are written beside the
 project when imported. A shadow is a blurred copy beneath each glyph, like
