@@ -16,8 +16,8 @@ use crate::kerning::Kerning;
 use crate::pack::{self, PackedAtlas, ShelfPacker};
 use crate::playdate;
 use crate::render::{
-    Cell, GlyphRenderer, GlyphStyle, RenderedGlyph, StrokeMode, StrokeStyle, VerticalMetrics,
-    apply_variations, face_name,
+    Cell, GlyphRenderer, GlyphStyle, RenderedGlyph, ShadowStyle, StrokeMode, StrokeStyle,
+    VerticalMetrics, apply_variations, face_name,
 };
 use crate::sbf::{Fill, FontResource, Layout, Metric, Project, Style};
 use crate::target::{ExportTarget, ONE_BIT_THRESHOLD};
@@ -382,6 +382,7 @@ impl<'a> BitmapFontBuilder<'a> {
             sharpness: font.sharp as f32,
             fill: Self::fill_color(style.fill.as_ref(), "fill", &mut warnings),
             stroke: Self::stroke_style(style, &mut warnings),
+            shadow: Self::shadow_style(style, &mut warnings),
         };
 
         if style.use_shadow || style.use_inner_shadow {
@@ -390,7 +391,7 @@ impl<'a> BitmapFontBuilder<'a> {
 
         let untrimmed_cell = layout
             .no_trim
-            .then(|| Self::untrimmed_cell(&faces[0], size, glyph_style.stroke.as_ref()));
+            .then(|| Self::untrimmed_cell(&faces[0], &glyph_style));
         let renderer = GlyphRenderer::new(&faces, glyph_style);
         let padding = layout.padding.max(0) as u32;
         let global_adjust = self.project.global_adjust_metric.unwrap_or_default();
@@ -529,17 +530,26 @@ impl<'a> BitmapFontBuilder<'a> {
     }
 
     /// The box every glyph fills when it isn't trimmed, as snowb sizes it: an em wide and from
-    /// the ascender to the descender, with room for the stroke on every side.
-    fn untrimmed_cell(face: &Face, size: f32, stroke: Option<&StrokeStyle>) -> Cell {
-        let metrics = VerticalMetrics::of(face, size);
-        let room = stroke.map_or(0, |stroke| (stroke.width * 2.0).ceil() as i32);
+    /// the ascender to the descender, with room for the stroke and shadow on every side.
+    fn untrimmed_cell(face: &Face, style: &GlyphStyle) -> Cell {
+        let metrics = VerticalMetrics::of(face, style.size);
+        let stroke_room = style
+            .stroke
+            .as_ref()
+            .map_or(0, |stroke| (stroke.width * 2.0).ceil() as i32);
+        let (shadow_x, shadow_y) = style.shadow.map_or((0, 0), |shadow| {
+            let blur = (shadow.blur * 1.5).ceil() as i32;
+
+            (shadow.offset_x.abs() + blur, shadow.offset_y.abs() + blur)
+        });
+        let (room_x, room_y) = (stroke_room + shadow_x, stroke_room + shadow_y);
         let baseline = metrics.ascender.ceil();
 
         Cell {
-            left: -room,
-            top: -room,
-            width: (size.ceil() as i32 + 2 * room) as u32,
-            height: ((baseline - metrics.descender).ceil() as i32 + 2 * room) as u32,
+            left: -room_x,
+            top: -room_y,
+            width: (style.size.ceil() as i32 + 2 * room_x) as u32,
+            height: ((baseline - metrics.descender).ceil() as i32 + 2 * room_y) as u32,
         }
     }
 
@@ -680,6 +690,25 @@ impl<'a> BitmapFontBuilder<'a> {
             color: Self::fill_color(Some(stroke), "stroke", warnings),
             line_join: StrokeStyle::parse_line_join(&stroke.line_join),
             line_cap: StrokeStyle::parse_line_cap(&stroke.line_cap),
+        })
+    }
+
+    fn shadow_style(style: &Style, warnings: &mut Vec<String>) -> Option<ShadowStyle> {
+        let shadow = style.shadow.as_ref().filter(|_| style.use_shadow)?;
+        let color = parse_css_color(&shadow.color).unwrap_or_else(|| {
+            warnings.push(format!(
+                "unknown shadow colour {:?}, using black",
+                shadow.color
+            ));
+
+            Color::BLACK
+        });
+
+        Some(ShadowStyle {
+            color,
+            blur: shadow.blur.max(0) as f32,
+            offset_x: shadow.offset_x,
+            offset_y: shadow.offset_y,
         })
     }
 

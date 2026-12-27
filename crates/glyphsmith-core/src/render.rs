@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use thiserror::Error;
 use tiny_skia::{
-    Color, FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap,
+    Color, FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint,
     PremultipliedColorU8, Stroke, Transform,
 };
 use ttf_parser::{Face, GlyphId, OutlineBuilder, Tag, name_id};
@@ -87,6 +87,100 @@ pub struct GlyphStyle {
     pub sharpness: f32,
     pub fill: Color,
     pub stroke: Option<StrokeStyle>,
+    pub shadow: Option<ShadowStyle>,
+}
+
+/// A blurred copy of the glyph drawn beneath it, like a canvas shadow.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShadowStyle {
+    pub color: Color,
+    /// Canvas `shadowBlur`, twice the Gaussian's standard deviation.
+    pub blur: f32,
+    pub offset_x: i32,
+    pub offset_y: i32,
+}
+
+impl ShadowStyle {
+    /// How far past the glyph the shadow can reach, as much as snowb leaves room for.
+    pub fn extent(&self) -> i32 {
+        (self.blur * 1.5).ceil() as i32 + self.offset_x.abs().max(self.offset_y.abs())
+    }
+
+    /// Draws the shadow of everything on `pixmap` beneath it.
+    fn apply(&self, pixmap: &mut Pixmap) {
+        let (width, height) = (pixmap.width() as usize, pixmap.height() as usize);
+        let alpha: Vec<f32> = pixmap
+            .pixels()
+            .iter()
+            .map(|pixel| f32::from(pixel.alpha()) / 255.0)
+            .collect();
+        let blurred = gaussian_blur(&alpha, width, height, self.blur / 2.0);
+        let mut shadow =
+            Pixmap::new(pixmap.width(), pixmap.height()).expect("shadow matches the glyph bitmap");
+
+        for (index, pixel) in shadow.pixels_mut().iter_mut().enumerate() {
+            let (x, y) = ((index % width) as i32, (index / width) as i32);
+            let (source_x, source_y) = (x - self.offset_x, y - self.offset_y);
+            let inside =
+                (0..width as i32).contains(&source_x) && (0..height as i32).contains(&source_y);
+
+            if !inside {
+                continue;
+            }
+
+            let coverage = blurred[source_y as usize * width + source_x as usize];
+            let mut color = self.color;
+            color.apply_opacity(coverage);
+            *pixel = color.premultiply().to_color_u8();
+        }
+
+        shadow.draw_pixmap(
+            0,
+            0,
+            pixmap.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+        *pixmap = shadow;
+    }
+}
+
+/// Blurs one channel with a Gaussian of standard deviation `sigma`, in rows then columns.
+fn gaussian_blur(values: &[f32], width: usize, height: usize, sigma: f32) -> Vec<f32> {
+    if sigma <= 0.0 {
+        return values.to_vec();
+    }
+
+    let radius = (sigma * 3.0).ceil() as isize;
+    let weights: Vec<f32> = (-radius..=radius)
+        .map(|offset| (-(offset * offset) as f32 / (2.0 * sigma * sigma)).exp())
+        .collect();
+    let total: f32 = weights.iter().sum();
+    let weights: Vec<f32> = weights.iter().map(|weight| weight / total).collect();
+    let pass = |values: &[f32], step: usize, length: usize, lines: usize, line_step: usize| {
+        let mut blurred = vec![0.0; values.len()];
+
+        for line in 0..lines {
+            for position in 0..length as isize {
+                let sum: f32 = (-radius..=radius)
+                    .zip(&weights)
+                    .filter_map(|(offset, weight)| {
+                        let sample = position + offset;
+                        (0..length as isize)
+                            .contains(&sample)
+                            .then(|| weight * values[line * line_step + sample as usize * step])
+                    })
+                    .sum();
+                blurred[line * line_step + position as usize * step] = sum;
+            }
+        }
+
+        blurred
+    };
+    let rows = pass(values, 1, width, height, width);
+
+    pass(&rows, width, height, width, 1)
 }
 
 /// A glyph's brightness bitmap and where it sits relative to the pen.
@@ -397,8 +491,9 @@ impl<'a> GlyphRenderer<'a> {
             .stroke
             .as_ref()
             .map_or(0.0, |stroke| stroke.mode.outside_extent(stroke.width));
-        // Room for the stroke plus a pixel of anti-aliasing on each side.
-        let margin = stroke_extent.ceil() + 2.0;
+        let shadow_extent = self.style.shadow.map_or(0, |shadow| shadow.extent());
+        // Room for the stroke and shadow plus a pixel of anti-aliasing on each side.
+        let margin = stroke_extent.ceil() + shadow_extent as f32 + 2.0;
         let left = bounds.left().floor();
         let top = bounds.top().floor();
         let width = (bounds.right().ceil() - left + 2.0 * margin) as u32;
@@ -412,6 +507,11 @@ impl<'a> GlyphRenderer<'a> {
             path,
             Transform::from_translate(translate_x, translate_y),
         );
+
+        if let Some(shadow) = &self.style.shadow {
+            shadow.apply(&mut pixmap);
+        }
+
         let Some((ink_left, ink_top, ink_width, ink_height)) = Self::ink_bounds(&pixmap) else {
             return RenderedGlyph::empty(letter, advance);
         };
@@ -674,6 +774,7 @@ mod tests {
             sharpness: 0.0,
             fill: Color::WHITE,
             stroke: None,
+            shadow: None,
         }
     }
 
@@ -710,6 +811,66 @@ mod tests {
             scale,
             ..Default::default()
         }
+    }
+
+    fn shadowed(color: Color, blur: f32) -> GlyphStyle {
+        GlyphStyle {
+            shadow: Some(ShadowStyle {
+                color,
+                blur,
+                offset_x: 6,
+                offset_y: 4,
+            }),
+            ..plain_style()
+        }
+    }
+
+    #[test]
+    fn draws_a_shadow_beneath_the_glyph_in_its_brightness() {
+        let plain = render(plain_style(), '1', None);
+        let hard = render(
+            shadowed(Color::from_rgba8(128, 128, 128, 255), 0.0),
+            '1',
+            None,
+        );
+        let soft = render(
+            shadowed(Color::from_rgba8(128, 128, 128, 255), 8.0),
+            '1',
+            None,
+        );
+        let pixel = |glyph: &RenderedGlyph, x: i32, y: i32| {
+            glyph.coverage
+                [((y - glyph.y_offset) as u32 * glyph.width + (x - glyph.x_offset) as u32) as usize]
+        };
+        let (right, bottom) = (
+            plain.x_offset + plain.width as i32 - 1,
+            plain.y_offset + plain.height as i32 - 1,
+        );
+
+        assert_eq!(hard.width, plain.width + 6);
+        assert_eq!(hard.height, plain.height + 4);
+        assert_eq!(
+            (hard.x_offset, hard.y_offset),
+            (plain.x_offset, plain.y_offset)
+        );
+        assert_eq!(
+            pixel(&hard, right + 6, bottom + 4),
+            pixel(&plain, right, bottom) / 2
+        );
+        assert!(soft.width > hard.width && soft.x_offset < hard.x_offset);
+        // A black shadow adds no brightness, which is all a font page keeps.
+        assert_eq!(render(shadowed(Color::BLACK, 8.0), '1', None), plain);
+    }
+
+    #[test]
+    fn blurs_without_losing_ink() {
+        let mut values = vec![0.0; 21 * 21];
+        values[10 * 21 + 10] = 1.0;
+        let blurred = gaussian_blur(&values, 21, 21, 2.0);
+
+        assert!((blurred.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+        assert!(blurred[10 * 21 + 10] < 0.1 && blurred[10 * 21 + 12] > 0.0);
+        assert_eq!(gaussian_blur(&values, 21, 21, 0.0), values);
     }
 
     #[test]

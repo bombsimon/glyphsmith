@@ -29,6 +29,8 @@ const STROKE_JOINS: [(&str, &str); 3] = [("round", "Round"), ("miter", "Sharp"),
 const PAGE_SIZE_MODES: [(bool, &str); 2] = [(false, "Up to"), (true, "Exactly")];
 /// The page size offered when one is first set, a common texture size for game engines.
 const DEFAULT_PAGE_SIZE: i32 = 256;
+/// The brightest channel below which a shadow is too dark to see on a font page.
+const DARK_SHADOW: u8 = 48;
 const LIST_ROW_HEIGHT: f32 = 24.0;
 const STYLE_MENU_WIDTH: f32 = 110.0;
 const REMOVE_BUTTON_WIDTH: f32 = 22.0;
@@ -666,7 +668,6 @@ impl FontPanel {
                 }
             });
         });
-        theme::caption(ui, "Colours set brightness. Devices tint the font.");
 
         if changed && style.stroke.as_ref() != Some(&stroke_settings) {
             style.stroke = Some(stroke_settings);
@@ -674,6 +675,70 @@ impl FontPanel {
 
         origins.act("stroke", action);
         origins.record("stroke", changed);
+        Self::shadow(ui, style, origins);
+        theme::caption(ui, "Colours set brightness. Devices tint the font.");
+    }
+
+    /// A blurred copy beneath each glyph, which only shows as far as its colour is bright.
+    fn shadow(ui: &mut Ui, style: &mut sbf::Style, origins: &mut Origins) {
+        let mut shadow = style.shadow.clone().unwrap_or_else(Self::default_shadow);
+        let mut changed = false;
+        let (_, action) = theme::setting_row(ui, "Shadow", &origins.state("shadow"), |ui| {
+            ui.add_enabled_ui(style.use_shadow, |ui| {
+                let mut color = color_from_css(&shadow.color);
+
+                if color_field::color_field(ui, &mut color).changed() {
+                    shadow.color = color_to_css(color);
+                    changed = true;
+                }
+
+                changed |= theme::number_field(
+                    ui,
+                    DragValue::new(&mut shadow.blur)
+                        .range(0..=64)
+                        .suffix(" px blur"),
+                )
+                .changed();
+            });
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                changed |= theme::toggle(ui, &mut style.use_shadow)
+                    .on_hover_text("Draw a blurred copy beneath every glyph")
+                    .changed();
+            });
+        });
+        theme::property_row(ui, "", |ui| {
+            ui.add_enabled_ui(style.use_shadow, |ui| {
+                changed |= theme::pixel_input(
+                    ui,
+                    &mut shadow.offset_x,
+                    -64..=64,
+                    "Moves the shadow right, or left when negative",
+                );
+                changed |= theme::pixel_input(
+                    ui,
+                    &mut shadow.offset_y,
+                    -64..=64,
+                    "Moves the shadow down, or up when negative",
+                );
+            });
+        });
+
+        let color = color_from_css(&shadow.color);
+
+        if style.use_shadow && color.r().max(color.g()).max(color.b()) < DARK_SHADOW {
+            theme::caption(
+                ui,
+                "A dark shadow barely shows, as the font keeps only brightness.",
+            );
+        }
+
+        if changed && style.shadow.as_ref() != Some(&shadow) {
+            style.shadow = Some(shadow);
+        }
+
+        origins.act("shadow", action);
+        origins.record("shadow", changed);
     }
 
     /// The page packs as small as it goes, unless it's limited to a size or made exactly that.
@@ -819,6 +884,16 @@ impl FontPanel {
         Fill {
             color: color_to_css(egui::Color32::WHITE),
             ..Default::default()
+        }
+    }
+
+    /// Grey rather than black, since a font page keeps only brightness and black adds none.
+    fn default_shadow() -> sbf::Shadow {
+        sbf::Shadow {
+            color: color_to_css(egui::Color32::from_gray(128)),
+            blur: 4,
+            offset_x: 2,
+            offset_y: 2,
         }
     }
 

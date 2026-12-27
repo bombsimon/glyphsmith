@@ -24,6 +24,7 @@ use crate::fonts_xml::resource_id;
 use crate::project::new_project;
 use crate::sbf::{
     ExportOutput, Fill, FontResource, FontSource, GlyphSource, Metric, Project, ReferenceScreen,
+    Shadow,
 };
 use crate::screen_scale::scale_for_screen;
 use crate::target::ExportTarget;
@@ -181,6 +182,8 @@ struct FontSettings {
     x_advance: i32,
     #[serde(default)]
     stroke: Option<StrokeChoice>,
+    #[serde(default)]
+    shadow: Option<ShadowChoice>,
     /// Variable font axes by tag, like `wght = 600`.
     #[serde(default)]
     variations: BTreeMap<String, f32>,
@@ -206,6 +209,27 @@ struct StrokeSettings {
     placement: Option<String>,
     #[serde(default)]
     join: Option<String>,
+}
+
+/// A shadow, or `false` to drop one a base font has.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ShadowChoice {
+    Off(bool),
+    On(ShadowSettings),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShadowSettings {
+    #[serde(default)]
+    color: Option<String>,
+    #[serde(default)]
+    blur: i32,
+    #[serde(default)]
+    x_offset: i32,
+    #[serde(default)]
+    y_offset: i32,
 }
 
 fn trims() -> bool {
@@ -437,7 +461,7 @@ fn unlisted_value(path: &[&str]) -> Option<toml::Value> {
         ["sharpness" | "padding" | "grid_columns" | "x_offset" | "y_offset" | "x_advance"] => {
             zero()
         }
-        ["stroke" | "page_size"] => Some(toml::Value::Boolean(false)),
+        ["stroke" | "shadow" | "page_size"] => Some(toml::Value::Boolean(false)),
         ["trim"] => Some(toml::Value::Boolean(true)),
         [
             "glyphs",
@@ -991,6 +1015,33 @@ impl FontSettings {
                 )));
             }
             Some(StrokeChoice::Off(false)) | None => {}
+        }
+
+        match &self.shadow {
+            Some(ShadowChoice::On(shadow)) => {
+                if shadow.blur < 0 {
+                    return Err(invalid(format!(
+                        "{}.blur is {}, expected 0 or more",
+                        field("shadow"),
+                        shadow.blur
+                    )));
+                }
+
+                style.use_shadow = true;
+                style.shadow = Some(Shadow {
+                    color: shadow.color.clone().unwrap_or_else(|| "#000000".to_owned()),
+                    blur: shadow.blur,
+                    offset_x: shadow.x_offset,
+                    offset_y: shadow.y_offset,
+                });
+            }
+            Some(ShadowChoice::Off(true)) => {
+                return Err(invalid(format!(
+                    "{} needs settings, like {{ blur = 4, y_offset = 2 }}",
+                    field("shadow")
+                )));
+            }
+            Some(ShadowChoice::Off(false)) | None => {}
         }
 
         let layout = project.layout.get_or_insert_default();
@@ -2350,6 +2401,20 @@ fn settings_table(project: &Project, folder: &Path) -> toml::Table {
             }
             table.insert("stroke".to_owned(), toml::Value::Table(settings));
         }
+
+        if style.use_shadow
+            && let Some(shadow) = &style.shadow
+        {
+            let mut settings = toml::Table::new();
+            settings.insert(
+                "color".to_owned(),
+                toml::Value::String(shadow.color.clone()),
+            );
+            settings.insert("blur".to_owned(), integer(shadow.blur));
+            settings.insert("x_offset".to_owned(), integer(shadow.offset_x));
+            settings.insert("y_offset".to_owned(), integer(shadow.offset_y));
+            table.insert("shadow".to_owned(), toml::Value::Table(settings));
+        }
     }
 
     if let Some(layout) = &project.layout {
@@ -2909,7 +2974,7 @@ outputs = ["date", { file = "date_large", id = "Big" }]
     #[test]
     fn keeps_every_setting_the_studio_edits() {
         type Edit = fn(&mut Project);
-        let edits: [(&str, Edit); 17] = [
+        let edits: [(&str, Edit); 18] = [
             ("text", |project| project.text.push('9')),
             ("size", |project| project.font_mut().size = 30),
             ("line height", |project| {
@@ -2950,6 +3015,16 @@ outputs = ["date", { file = "date_large", id = "Big" }]
                     line_cap: "round".to_owned(),
                     line_join: "miter".to_owned(),
                     ..Default::default()
+                });
+            }),
+            ("shadow", |project| {
+                let style = project.style.get_or_insert_default();
+                style.use_shadow = true;
+                style.shadow = Some(Shadow {
+                    color: "#808080".to_owned(),
+                    blur: 4,
+                    offset_x: 2,
+                    offset_y: -3,
                 });
             }),
             ("spacing", |project| {
@@ -3014,6 +3089,7 @@ outputs = ["date", { file = "date_large", id = "Big" }]
                 "variations",
                 "color",
                 "stroke",
+                "shadow",
                 "spacing",
                 "padding",
                 "page_size",
