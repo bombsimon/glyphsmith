@@ -747,6 +747,17 @@ impl FontPanel {
         });
         Self::page_size(ui, layout, origins);
         Self::grid(ui, layout, origins);
+        origins.row(ui, "Trim", "trim", |ui| {
+            let mut trim = !layout.no_trim;
+            let changed = theme::toggle(ui, &mut trim)
+                .on_hover_text(
+                    "Cut each glyph to its ink, or keep it in a box an em wide and a line tall",
+                )
+                .changed();
+            layout.no_trim = !trim;
+
+            changed
+        });
 
         let metric = project.global_adjust_metric.get_or_insert_default();
         origins.row(ui, "Offset X", "x_offset", |ui| {

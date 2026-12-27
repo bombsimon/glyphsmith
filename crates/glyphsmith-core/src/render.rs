@@ -121,6 +121,48 @@ impl RenderedGlyph {
     pub fn is_empty(&self) -> bool {
         self.width == 0 || self.height == 0
     }
+
+    /// The glyph in a box at least as large as `cell`, from the pen position and the top of
+    /// the line, with ink outside it kept, like snowb's No Trim.
+    pub fn untrimmed(&self, cell: Cell) -> Self {
+        if self.is_empty() {
+            return self.clone();
+        }
+
+        let left = cell.left.min(self.x_offset);
+        let top = cell.top.min(self.y_offset);
+        let right = (cell.left + cell.width as i32).max(self.x_offset + self.width as i32);
+        let bottom = (cell.top + cell.height as i32).max(self.y_offset + self.height as i32);
+        let (width, height) = ((right - left) as u32, (bottom - top) as u32);
+        let mut coverage = vec![0; (width * height) as usize];
+        let (shift_x, shift_y) = ((self.x_offset - left) as u32, (self.y_offset - top) as u32);
+
+        for row in 0..self.height {
+            let source = (row * self.width) as usize;
+            let destination = ((row + shift_y) * width + shift_x) as usize;
+            coverage[destination..destination + self.width as usize]
+                .copy_from_slice(&self.coverage[source..source + self.width as usize]);
+        }
+
+        Self {
+            letter: self.letter,
+            width,
+            height,
+            coverage,
+            x_offset: left,
+            y_offset: top,
+            advance: self.advance,
+        }
+    }
+}
+
+/// A box from the pen position and the top of the line, in whole pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cell {
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Debug, Error, PartialEq)]

@@ -166,6 +166,10 @@ struct FontSettings {
     /// Glyphs in order in equal cells, this many to a row, rather than packed. 0 packs them.
     #[serde(default)]
     grid_columns: i32,
+    /// `false` keeps every glyph in a box an em wide and a line tall, rather than cut to its
+    /// ink.
+    #[serde(default = "trims")]
+    trim: bool,
     #[serde(default)]
     x_offset: i32,
     #[serde(default)]
@@ -197,6 +201,10 @@ struct StrokeSettings {
     width: i32,
     #[serde(default)]
     placement: Option<String>,
+}
+
+fn trims() -> bool {
+    true
 }
 
 /// A page size, or `false` to drop one a base font has.
@@ -425,6 +433,7 @@ fn unlisted_value(path: &[&str]) -> Option<toml::Value> {
             zero()
         }
         ["stroke" | "page_size"] => Some(toml::Value::Boolean(false)),
+        ["trim"] => Some(toml::Value::Boolean(true)),
         [
             "glyphs",
             _,
@@ -1020,6 +1029,7 @@ impl FontSettings {
 
         layout.ordered_grid = self.grid_columns > 0;
         layout.columns = self.grid_columns;
+        layout.no_trim = !self.trim;
 
         project.global_adjust_metric = Some(Metric {
             x_advance: self.x_advance,
@@ -2331,6 +2341,7 @@ fn settings_table(project: &Project, folder: &Path) -> toml::Table {
             0
         };
         table.insert("grid_columns".to_owned(), integer(columns));
+        table.insert("trim".to_owned(), toml::Value::Boolean(!layout.no_trim));
 
         if !layout.auto {
             let mut page = toml::Table::new();
@@ -2870,7 +2881,7 @@ outputs = ["date", { file = "date_large", id = "Big" }]
     #[test]
     fn keeps_every_setting_the_studio_edits() {
         type Edit = fn(&mut Project);
-        let edits: [(&str, Edit); 15] = [
+        let edits: [(&str, Edit); 16] = [
             ("text", |project| project.text.push('9')),
             ("size", |project| project.font_mut().size = 30),
             ("line height", |project| {
@@ -2912,6 +2923,9 @@ outputs = ["date", { file = "date_large", id = "Big" }]
                 let layout = project.layout.get_or_insert_default();
                 layout.ordered_grid = true;
                 layout.columns = 8;
+            }),
+            ("untrimmed", |project| {
+                project.layout.get_or_insert_default().no_trim = true;
             }),
             ("page size", |project| {
                 let layout = project.layout.get_or_insert_default();
@@ -2965,6 +2979,7 @@ outputs = ["date", { file = "date_large", id = "Big" }]
                 "padding",
                 "page_size",
                 "grid_columns",
+                "trim",
                 "y_offset",
             ];
             apply(&mut document, 1, &edited, &keys, &['1', '2', '9']);

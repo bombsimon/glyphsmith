@@ -16,7 +16,7 @@ use crate::kerning::Kerning;
 use crate::pack::{self, PackedAtlas, ShelfPacker};
 use crate::playdate;
 use crate::render::{
-    GlyphRenderer, GlyphStyle, RenderedGlyph, StrokeMode, StrokeStyle, VerticalMetrics,
+    Cell, GlyphRenderer, GlyphStyle, RenderedGlyph, StrokeMode, StrokeStyle, VerticalMetrics,
     apply_variations, face_name,
 };
 use crate::sbf::{Fill, FontResource, Layout, Metric, Project, Style};
@@ -388,6 +388,9 @@ impl<'a> BitmapFontBuilder<'a> {
             warnings.push("shadows are not rendered yet".to_owned());
         }
 
+        let untrimmed_cell = layout
+            .no_trim
+            .then(|| Self::untrimmed_cell(&faces[0], size, glyph_style.stroke.as_ref()));
         let renderer = GlyphRenderer::new(&faces, glyph_style);
         let padding = layout.padding.max(0) as u32;
         let global_adjust = self.project.global_adjust_metric.unwrap_or_default();
@@ -398,7 +401,10 @@ impl<'a> BitmapFontBuilder<'a> {
 
             match renderer.render(letter, stored.and_then(|glyph| glyph.source.as_ref())) {
                 Ok(glyph) => entries.push(CharEntry {
-                    glyph,
+                    glyph: match untrimmed_cell {
+                        Some(cell) => glyph.untrimmed(cell),
+                        None => glyph,
+                    },
                     x: 0,
                     y: 0,
                     adjust: Self::adjustment(
@@ -520,6 +526,21 @@ impl<'a> BitmapFontBuilder<'a> {
         pairs.sort();
 
         pairs
+    }
+
+    /// The box every glyph fills when it isn't trimmed, as snowb sizes it: an em wide and from
+    /// the ascender to the descender, with room for the stroke on every side.
+    fn untrimmed_cell(face: &Face, size: f32, stroke: Option<&StrokeStyle>) -> Cell {
+        let metrics = VerticalMetrics::of(face, size);
+        let room = stroke.map_or(0, |stroke| (stroke.width * 2.0).ceil() as i32);
+        let baseline = metrics.ascender.ceil();
+
+        Cell {
+            left: -room,
+            top: -room,
+            width: (size.ceil() as i32 + 2 * room) as u32,
+            height: ((baseline - metrics.descender).ceil() as i32 + 2 * room) as u32,
+        }
     }
 
     /// The fonts' kerning with what the project sets for each pair added, as snowb adds them.
@@ -1024,6 +1045,22 @@ mod tests {
         assert!(inked[0].x < inked[1].x && inked[1].x < inked[2].x);
         assert_eq!(inked[4].x, inked[0].x);
         assert!(inked[4].y > inked[0].y);
+    }
+
+    #[test]
+    fn keeps_untrimmed_glyphs_in_an_em_wide_line_tall_box() {
+        let trimmed = BitmapFontBuilder::new(&sample_project()).build().unwrap();
+        let mut project = sample_project();
+        project.layout.get_or_insert_default().no_trim = true;
+
+        let font = BitmapFontBuilder::new(&project).build().unwrap();
+        let inked: Vec<&BitmapGlyph> = font.glyphs.iter().filter(|glyph| glyph.width > 0).collect();
+        let (one, trimmed_one) = (font.glyph('1').unwrap(), trimmed.glyph('1').unwrap());
+
+        assert!(inked.iter().all(|glyph| glyph.height == inked[0].height));
+        assert!(one.width > trimmed_one.width && one.height > trimmed_one.height);
+        assert!(one.x_offset <= trimmed_one.x_offset && one.y_offset <= trimmed_one.y_offset);
+        assert_eq!(font.layout_text("1")[0].x, one.x_offset);
     }
 
     #[test]
