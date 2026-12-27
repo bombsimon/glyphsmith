@@ -212,7 +212,7 @@ impl GlyphPanel {
                                     "{} × {} px\nAdvance {}, offset {}, {}",
                                     glyph.width,
                                     glyph.height,
-                                    glyph.x_advance,
+                                    built.font.advance_in_pixels(glyph),
                                     glyph.x_offset,
                                     glyph.y_offset
                                 ),

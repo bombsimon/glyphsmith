@@ -99,44 +99,48 @@ angle, stops }` or `false`), `pattern` (`{ image, scale, repeat }` or
 `false`), `stroke` (`{ color, width, placement, join, gradient, pattern }` or
 `false`), `shadow` and `inner_shadow` (`{ color, blur, x_offset, y_offset }`
 or `false`), `spacing`, `padding`, `page_size` (`{ width, height, fixed }` or
-`false`), `grid_columns`, `pages`, `trim`, `x_offset`, `y_offset`,
-`x_advance`, `variations` and `glyphs`. Without `page_size` the page is packed
-as small as it goes. With one it's at most that size, or exactly that with
-`fixed = true`, like snowb's Fixed Size, and a build fails when the glyphs
-don't fit. It's the same on every screen, since it's usually a limit of the
-engine loading the page. `grid_columns` lays glyphs out in order in equal
-cells, that many to a row, like snowb's Ordered Grid, and 0 packs them.
-`pages` spreads the glyphs over that many pages, numbered `name_0.png` and on,
-like snowb's Page: a grid in order, a run on each page, and otherwise each
-glyph to the page with the least area so far, the tallest first. Only BMFont
-fonts get more than one, since Connect IQ isn't known to read them and a
-Playdate font is one image, and others warn and build one. `trim = false`
-keeps each glyph in a box an em wide and from the ascender to the descender,
-with room for the stroke, like snowb's No Trim. A stroke's `join` is `round`
-unless set to `miter` or `bevel`, and has no cap, since glyph outlines are
-closed. A gradient takes the place of a colour: `type` is `linear` (the
-default), running towards `angle` degrees clockwise from pointing right, or
-`radial`, and `stops` lists colours by where they fall, like `[{ at = 0, color
-= "#ffffff" }, { at = 1, color = "#606060" }]`. As in snowb, it spans each
-glyph's box, an advance wide and from the ascender to the descender. A pattern
-takes the place of a colour too: a PNG named from the project file, drawn
-`scale` times its size from the pen and the top of the line, and repeating as
-canvas names it, `repeat` (the default), `repeat-x`, `repeat-y` or
-`no-repeat`. A snowb file's PNG patterns are written beside the project when
-imported. A shadow is a blurred copy beneath each glyph, like snowb's, and
-since a page keeps only brightness, a black one adds nothing. An inner shadow
-shades the fill from its edges, beneath the stroke, which like snowb's gives
-way to it inside the glyph. A glyph group has `characters` (defaulting to its
-name when that's one character), offsets, `kerning` (pixels before each
-character named, like `{ V = -2 }`, with 0 dropping an earlier pair), and
-optionally `font` and `letters` to draw from another source, one letter per
-character. `source = false` draws them from the font itself again. `image`
-names a PNG to draw them from instead, as snowb's glyph images do: placed from
-the pen and the top of the line at its own size, cut to its ink unless `trim`
-is off, its brightness the glyph's, and none of the font's styling applied.
-`image = false` drops an earlier one. A snowb file's selected PNG glyph images
-are written beside the project when imported, with their offsets and kerning.
-Groups apply in order, so a later one wins.
+`false`), `grid_columns`, `pages`, `advance_fraction_bits`, `trim`,
+`x_offset`, `y_offset`, `x_advance`, `variations` and `glyphs`. Without
+`page_size` the page is packed as small as it goes. With one it's at most that
+size, or exactly that with `fixed = true`, like snowb's Fixed Size, and a
+build fails when the glyphs don't fit. It's the same on every screen, since
+it's usually a limit of the engine loading the page. `grid_columns` lays
+glyphs out in order in equal cells, that many to a row, like snowb's Ordered
+Grid, and 0 packs them. `pages` spreads the glyphs over that many pages,
+numbered `name_0.png` and on, like snowb's Page: a grid in order, a run on
+each page, and otherwise each glyph to the page with the least area so far,
+the tallest first. Only BMFont fonts get more than one, since Connect IQ isn't
+known to read them and a Playdate font is one image, and others warn and build
+one. `advance_fraction_bits` (0 to 7) writes advances and kerning in fractions
+of a pixel, times 2 to that power with `xFpBits` on the `common` line, like
+snowb's xFractional. That isn't part of the AngelCode format, so only engines
+that read it should get it, and like pages only BMFont fonts do. `trim =
+false` keeps each glyph in a box an em wide and from the ascender to the
+descender, with room for the stroke, like snowb's No Trim. A stroke's `join`
+is `round` unless set to `miter` or `bevel`, and has no cap, since glyph
+outlines are closed. A gradient takes the place of a colour: `type` is
+`linear` (the default), running towards `angle` degrees clockwise from
+pointing right, or `radial`, and `stops` lists colours by where they fall,
+like `[{ at = 0, color = "#ffffff" }, { at = 1, color = "#606060" }]`. As in
+snowb, it spans each glyph's box, an advance wide and from the ascender to the
+descender. A pattern takes the place of a colour too: a PNG named from the
+project file, drawn `scale` times its size from the pen and the top of the
+line, and repeating as canvas names it, `repeat` (the default), `repeat-x`,
+`repeat-y` or `no-repeat`. A snowb file's PNG patterns are written beside the
+project when imported. A shadow is a blurred copy beneath each glyph, like
+snowb's, and since a page keeps only brightness, a black one adds nothing. An
+inner shadow shades the fill from its edges, beneath the stroke, which like
+snowb's gives way to it inside the glyph. A glyph group has `characters`
+(defaulting to its name when that's one character), offsets, `kerning` (pixels
+before each character named, like `{ V = -2 }`, with 0 dropping an earlier
+pair), and optionally `font` and `letters` to draw from another source, one
+letter per character. `source = false` draws them from the font itself again.
+`image` names a PNG to draw them from instead, as snowb's glyph images do:
+placed from the pen and the top of the line at its own size, cut to its ink
+unless `trim` is off, its brightness the glyph's, and none of the font's
+styling applied. `image = false` drops an earlier one. A snowb file's selected
+PNG glyph images are written beside the project when imported, with their
+offsets and kerning. Groups apply in order, so a later one wins.
 
 A font writes `<output>/<name>.fnt`, declared in `fonts.xml` under its name in
 PascalCase, unless `outputs` names other files or ids. `outputs` is never

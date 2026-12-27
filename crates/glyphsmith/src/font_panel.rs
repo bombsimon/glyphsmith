@@ -916,6 +916,20 @@ impl FontPanel {
                 .on_hover_text("How many pages the glyphs are spread over, for BMFont fonts only")
                 .changed()
         });
+        let extensions = project.extensions.get_or_insert_default();
+        origins.row(ui, "Fractions", "advance_fraction_bits", |ui| {
+            theme::number_field(
+                ui,
+                DragValue::new(&mut extensions.x_fractional)
+                    .range(0..=glyphsmith_core::bmfont::MAX_FRACTION_BITS)
+                    .suffix(" bits"),
+            )
+            .on_hover_text(
+                "Bits of each advance and kerning amount that are fractions of a pixel, \
+                 written as xFpBits for BMFont engines that read it",
+            )
+            .changed()
+        });
         origins.row(ui, "Trim", "trim", |ui| {
             let mut trim = !layout.no_trim;
             let changed = theme::toggle(ui, &mut trim)

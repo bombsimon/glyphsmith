@@ -186,6 +186,10 @@ struct FontSettings {
     /// How many pages the glyphs are spread over. Only BMFont fonts have more than one.
     #[serde(default = "one_page")]
     pages: i32,
+    /// How many bits of each advance and kerning amount are fractions of a pixel, like
+    /// snowb's xFractional. Only BMFont fonts write them.
+    #[serde(default)]
+    advance_fraction_bits: i32,
     /// `false` keeps every glyph in a box an em wide and a line tall, rather than cut to its
     /// ink.
     #[serde(default = "trims")]
@@ -547,9 +551,15 @@ fn unlisted_value(path: &[&str]) -> Option<toml::Value> {
     let zero = || Some(toml::Value::Integer(0));
 
     match path {
-        ["sharpness" | "padding" | "grid_columns" | "x_offset" | "y_offset" | "x_advance"] => {
-            zero()
-        }
+        [
+            "sharpness"
+            | "padding"
+            | "grid_columns"
+            | "advance_fraction_bits"
+            | "x_offset"
+            | "y_offset"
+            | "x_advance",
+        ] => zero(),
         ["stroke" | "shadow" | "inner_shadow" | "gradient" | "pattern" | "page_size"] => {
             Some(toml::Value::Boolean(false))
         }
@@ -1222,6 +1232,17 @@ impl FontSettings {
         }
 
         layout.page = self.pages;
+
+        if !(0..=crate::bmfont::MAX_FRACTION_BITS).contains(&self.advance_fraction_bits) {
+            return Err(invalid(format!(
+                "{} is {}, expected 0 to {}",
+                field("advance_fraction_bits"),
+                self.advance_fraction_bits,
+                crate::bmfont::MAX_FRACTION_BITS
+            )));
+        }
+
+        project.extensions.get_or_insert_default().x_fractional = self.advance_fraction_bits;
         layout.ordered_grid = self.grid_columns > 0;
         layout.columns = self.grid_columns;
         layout.no_trim = !self.trim;
@@ -2904,6 +2925,16 @@ fn settings_table(project: &Project, folder: &Path, images: &ImageFiles) -> toml
         }
     }
 
+    table.insert(
+        "advance_fraction_bits".to_owned(),
+        integer(
+            project
+                .extensions
+                .as_ref()
+                .map_or(0, |extensions| extensions.x_fractional),
+        ),
+    );
+
     let metric = project.global_adjust_metric.unwrap_or_default();
     table.insert("x_offset".to_owned(), integer(metric.x_offset));
     table.insert("y_offset".to_owned(), integer(metric.y_offset));
@@ -3175,6 +3206,29 @@ outputs = ["date", { file = "date_large", id = "Big" }]
             message("output = \"out\"\n[fonts.time]\ntext = \"0\"\nsize = 20\npage_size = true\n")
                 .contains("fonts.time.page_size needs a size")
         );
+    }
+
+    #[test]
+    fn refuses_no_pages_and_more_fraction_bits_than_snowb_has() {
+        let error = |setting: &str| {
+            let text = format!(
+                "output = \"out\"\n[fonts.time]\nsources = [{{ file = \"{}\" }}]\n\
+                 text = \"0\"\nsize = 20\n{setting}\n",
+                examples().join("fonts/ComicRelief-Regular.ttf").display()
+            );
+
+            FontSet::parse(&text, Path::new(""), &DeviceCatalog::default())
+                .err()
+                .map(|error| error.to_string())
+        };
+
+        assert!(error("pages = 0").unwrap().contains("expected at least 1"));
+        assert!(
+            error("advance_fraction_bits = 8")
+                .unwrap()
+                .contains("expected 0 to 7")
+        );
+        assert_eq!(error("pages = 2\nadvance_fraction_bits = 7"), None);
     }
 
     #[test]
@@ -3632,7 +3686,7 @@ outputs = ["date", { file = "date_large", id = "Big" }]
     #[test]
     fn keeps_every_setting_the_studio_edits() {
         type Edit = fn(&mut Project);
-        let edits: [(&str, Edit); 22] = [
+        let edits: [(&str, Edit); 23] = [
             ("text", |project| project.text.push('9')),
             ("size", |project| project.font_mut().size = 30),
             ("line height", |project| {
@@ -3753,6 +3807,9 @@ outputs = ["date", { file = "date_large", id = "Big" }]
             }),
             ("pages", |project| {
                 project.layout.get_or_insert_default().page = 3;
+            }),
+            ("advance fractions", |project| {
+                project.extensions.get_or_insert_default().x_fractional = 4;
             }),
             ("untrimmed", |project| {
                 project.layout.get_or_insert_default().no_trim = true;

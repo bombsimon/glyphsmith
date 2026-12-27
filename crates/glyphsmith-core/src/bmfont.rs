@@ -78,6 +78,9 @@ pub fn fit_line_to_characters(project: &mut Project) -> Result<bool, BuildError>
     Ok(true)
 }
 
+/// The most bits of an advance snowb gives to fractions of a pixel.
+pub const MAX_FRACTION_BITS: i32 = 7;
+
 /// Encodes a page as PNG, for the targets that write one.
 pub(crate) fn encode_png(pixmap: &Pixmap) -> Result<Vec<u8>, BuildError> {
     pixmap
@@ -135,6 +138,9 @@ pub struct BitmapFont {
     pub base: i32,
     /// Always at least one. Only BMFont fonts have more.
     pub pages: Vec<Page>,
+    /// Advances and kerning count `1 / 2^bits` pixels, as snowb's xFractional writes them, for
+    /// engines that place glyphs finer than a pixel. 0 for whole pixels.
+    pub advance_fraction_bits: u32,
     /// Sorted by letter.
     pub glyphs: Vec<BitmapGlyph>,
     /// The font's own kerning, sorted by pair. Connect IQ fonts have none, since the watch
@@ -190,16 +196,37 @@ impl BitmapFont {
     pub fn text_width(&self, text: &str) -> i32 {
         text.lines()
             .map(|line| {
-                self.pen_positions(line)
+                self.fixed_pen_positions(line)
                     .last()
-                    .map_or(0, |(glyph, pen_x)| pen_x + glyph.x_advance)
+                    .map_or(0, |(glyph, pen_x)| {
+                        self.whole_pixels_up(pen_x + glyph.x_advance)
+                    })
             })
             .max()
             .unwrap_or(0)
     }
 
-    /// Each glyph of a line the font has, with where the pen is when it's drawn.
+    /// Each glyph of a line the font has, with the whole pixel the pen is on when it's drawn.
     fn pen_positions<'font>(
+        &'font self,
+        line: &str,
+    ) -> impl Iterator<Item = (&'font BitmapGlyph, i32)> {
+        self.fixed_pen_positions(line)
+            .map(|(glyph, pen_x)| (glyph, pen_x >> self.advance_fraction_bits))
+    }
+
+    /// How far the pen moves after a glyph, before kerning, in pixels.
+    pub fn advance_in_pixels(&self, glyph: &BitmapGlyph) -> f32 {
+        glyph.x_advance as f32 / (1 << self.advance_fraction_bits) as f32
+    }
+
+    /// A fixed point length as whole pixels, rounded up so nothing is cut off.
+    fn whole_pixels_up(&self, length: i32) -> i32 {
+        (length + (1 << self.advance_fraction_bits) - 1) >> self.advance_fraction_bits
+    }
+
+    /// Each glyph of a line the font has, with where the pen is in the font's fixed point.
+    fn fixed_pen_positions<'font>(
         &'font self,
         line: &str,
     ) -> impl Iterator<Item = (&'font BitmapGlyph, i32)> {
@@ -293,12 +320,16 @@ impl BitmapFont {
         writeln!(
             text,
             "common lineHeight={} base={} scaleW={} scaleH={} pages={} packed=0 alphaChnl=0 \
-             redChnl=4 greenChnl=4 blueChnl=4",
+             redChnl=4 greenChnl=4 blueChnl=4{}",
             self.line_height,
             self.base,
             self.pages[0].width,
             self.pages[0].height,
-            self.pages.len()
+            self.pages.len(),
+            match self.advance_fraction_bits {
+                0 => String::new(),
+                bits => format!(" xFpBits={bits}"),
+            }
         )
         .unwrap();
 
@@ -392,6 +423,8 @@ impl<'a> BitmapFontBuilder<'a> {
         let font = self.project.font().ok_or(BuildError::NoFont)?;
         let layout = self.project.layout.unwrap_or_default();
         let target = ExportTarget::of(self.project);
+        let fraction_bits = self.fraction_bits(target, &mut warnings);
+        let fraction_scale = 1 << fraction_bits;
 
         if font.fonts.is_empty() {
             return Err(BuildError::NoFont);
@@ -507,9 +540,9 @@ impl<'a> BitmapFontBuilder<'a> {
                     .glyph(*letter)
                     .is_none_or(|glyph| glyph.source.is_none())
             });
-            let from_fonts = Self::kerning(&faces, &renderer, unpatched, size);
+            let from_fonts = Self::kerning(&faces, &renderer, unpatched, size, fraction_scale);
 
-            Self::with_own_kerning(from_fonts, self.project)
+            Self::with_own_kerning(from_fonts, self.project, fraction_scale)
         };
 
         let inked: Vec<usize> = (0..entries.len())
@@ -559,7 +592,7 @@ impl<'a> BitmapFontBuilder<'a> {
         let line_height = (size * font.line_height).round() as i32;
         let mut glyphs: Vec<BitmapGlyph> = entries
             .iter()
-            .map(|entry| Self::bitmap_glyph(entry, padding))
+            .map(|entry| Self::bitmap_glyph(entry, padding, fraction_scale))
             .collect();
         glyphs.sort_by_key(|glyph| glyph.letter);
 
@@ -579,6 +612,7 @@ impl<'a> BitmapFontBuilder<'a> {
                     Self::page(&entries, index as u32, padding, width, height, target)
                 })
                 .collect(),
+            advance_fraction_bits: fraction_bits,
             glyphs,
             kerning,
             warnings,
@@ -594,6 +628,7 @@ impl<'a> BitmapFontBuilder<'a> {
         renderer: &GlyphRenderer,
         letters: impl Iterator<Item = char>,
         size: f32,
+        fraction_scale: i32,
     ) -> Vec<KerningPair> {
         let kernings: Vec<Kerning> = faces.iter().map(Kerning::new).collect();
         let glyphs: Vec<(char, usize, GlyphId)> = letters
@@ -610,7 +645,7 @@ impl<'a> BitmapFontBuilder<'a> {
 
             for (second, _, second_glyph) in glyphs.iter().filter(|glyph| glyph.1 == *face) {
                 let units = kernings[*face].amount(*first_glyph, *second_glyph);
-                let amount = (units as f32 * scale).round() as i32;
+                let amount = (units as f32 * scale * fraction_scale as f32).round() as i32;
 
                 if amount != 0 {
                     pairs.push(KerningPair {
@@ -652,7 +687,11 @@ impl<'a> BitmapFontBuilder<'a> {
     }
 
     /// The fonts' kerning with what the project sets for each pair added, as snowb adds them.
-    fn with_own_kerning(from_fonts: Vec<KerningPair>, project: &Project) -> Vec<KerningPair> {
+    fn with_own_kerning(
+        from_fonts: Vec<KerningPair>,
+        project: &Project,
+        fraction_scale: i32,
+    ) -> Vec<KerningPair> {
         let mut amounts: BTreeMap<(char, char), i32> = from_fonts
             .into_iter()
             .map(|pair| ((pair.first, pair.second), pair.amount))
@@ -670,7 +709,7 @@ impl<'a> BitmapFontBuilder<'a> {
                     continue;
                 };
 
-                *amounts.entry((first, second)).or_default() += amount;
+                *amounts.entry((first, second)).or_default() += amount * fraction_scale;
             }
         }
 
@@ -781,6 +820,25 @@ impl<'a> BitmapFontBuilder<'a> {
         Ok(&stand_in.font)
     }
 
+    /// How many bits of the advances are fractions of a pixel, which only BMFont fonts have.
+    fn fraction_bits(&self, target: ExportTarget, warnings: &mut Vec<String>) -> u32 {
+        let bits = self.project.extensions.as_ref().map_or(0, |extensions| {
+            extensions.x_fractional.clamp(0, MAX_FRACTION_BITS)
+        }) as u32;
+
+        if bits > 0 && target != ExportTarget::Bmfont {
+            warnings.push(format!(
+                "advances in fractions of a pixel are only written for BMFont, so this {} font \
+                 has whole ones",
+                target.label()
+            ));
+
+            return 0;
+        }
+
+        bits
+    }
+
     /// The project-wide nudge plus the glyph's own.
     fn adjustment(global: Metric, glyph: Option<Metric>) -> Metric {
         let glyph = glyph.unwrap_or_default();
@@ -792,7 +850,7 @@ impl<'a> BitmapFontBuilder<'a> {
         }
     }
 
-    fn bitmap_glyph(entry: &CharEntry, padding: u32) -> BitmapGlyph {
+    fn bitmap_glyph(entry: &CharEntry, padding: u32, fraction_scale: i32) -> BitmapGlyph {
         let glyph = &entry.glyph;
         // Empty glyphs take no room on the page, so they get no padding either.
         let border = if glyph.is_empty() { 0 } else { padding };
@@ -812,7 +870,7 @@ impl<'a> BitmapFontBuilder<'a> {
             height,
             x_offset: entry.adjust.x_offset + glyph.x_offset - border,
             y_offset: entry.adjust.y_offset + glyph.y_offset - border,
-            x_advance: x_advance.ceil() as i32,
+            x_advance: (x_advance * fraction_scale as f32).ceil() as i32,
             page: entry.page,
         }
     }
@@ -1192,6 +1250,40 @@ mod tests {
     }
 
     #[test]
+    fn writes_advances_and_kerning_in_fractions_of_a_pixel_for_bmfont() {
+        let mut project = sample_project();
+        ExportTarget::Bmfont.set_on(&mut project);
+        project.glyph_mut('1').kerning.insert("2".to_owned(), -2);
+        let whole = BitmapFontBuilder::new(&project).build().unwrap();
+        project.extensions.get_or_insert_default().x_fractional = 3;
+
+        let fine = BitmapFontBuilder::new(&project).build().unwrap();
+
+        assert_eq!(fine.advance_fraction_bits, 3);
+        assert!(fine.fnt_text("comic").contains("xFpBits=3"));
+        assert!(!whole.fnt_text("comic").contains("xFpBits"));
+
+        for (whole_glyph, fine_glyph) in whole.glyphs.iter().zip(&fine.glyphs) {
+            // Whole pixels round the advance up, so the finer one is at most a pixel less.
+            assert!(fine_glyph.x_advance <= whole_glyph.x_advance * 8);
+            assert!(fine_glyph.x_advance > (whole_glyph.x_advance - 1) * 8);
+        }
+
+        assert_eq!(fine.kerning_between('1', '2'), -16);
+        assert!((fine.text_width("1012") - whole.text_width("1012")).abs() <= 4);
+
+        ExportTarget::ConnectIq.set_on(&mut project);
+        let watch = BitmapFontBuilder::new(&project).build().unwrap();
+        assert_eq!(watch.advance_fraction_bits, 0);
+        assert!(
+            watch
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("fractions"))
+        );
+    }
+
+    #[test]
     fn writes_transparent_pages_for_game_engines() {
         let mut project = sample_project();
         ExportTarget::Bmfont.set_on(&mut project);
@@ -1274,7 +1366,7 @@ mod tests {
         ];
 
         assert_eq!(
-            BitmapFontBuilder::with_own_kerning(from_fonts, &project),
+            BitmapFontBuilder::with_own_kerning(from_fonts, &project, 1),
             [
                 KerningPair {
                     first: '1',
