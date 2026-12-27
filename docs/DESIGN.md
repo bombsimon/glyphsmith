@@ -99,20 +99,25 @@ angle, stops }` or `false`), `pattern` (`{ image, scale, repeat }` or
 `false`), `stroke` (`{ color, width, placement, join, gradient, pattern }` or
 `false`), `shadow` and `inner_shadow` (`{ color, blur, x_offset, y_offset }`
 or `false`), `spacing`, `padding`, `page_size` (`{ width, height, fixed }` or
-`false`), `grid_columns`, `trim`, `x_offset`, `y_offset`, `x_advance`,
-`variations` and `glyphs`. Without `page_size` the page is packed as small as
-it goes. With one it's at most that size, or exactly that with `fixed = true`,
-like snowb's Fixed Size, and a build fails when the glyphs don't fit. It's the
-same on every screen, since it's usually a limit of the engine loading the
-page. `grid_columns` lays glyphs out in order in equal cells, that many to a
-row, like snowb's Ordered Grid, and 0 packs them. `trim = false` keeps each
-glyph in a box an em wide and from the ascender to the descender, with room
-for the stroke, like snowb's No Trim. A stroke's `join` is `round` unless set
-to `miter` or `bevel`, and has no cap, since glyph outlines are closed. A
-gradient takes the place of a colour: `type` is `linear` (the default),
-running towards `angle` degrees clockwise from pointing right, or `radial`,
-and `stops` lists colours by where they fall, like `[{ at = 0, color =
-"#ffffff" }, { at = 1, color = "#606060" }]`. As in snowb, it spans each
+`false`), `grid_columns`, `pages`, `trim`, `x_offset`, `y_offset`,
+`x_advance`, `variations` and `glyphs`. Without `page_size` the page is packed
+as small as it goes. With one it's at most that size, or exactly that with
+`fixed = true`, like snowb's Fixed Size, and a build fails when the glyphs
+don't fit. It's the same on every screen, since it's usually a limit of the
+engine loading the page. `grid_columns` lays glyphs out in order in equal
+cells, that many to a row, like snowb's Ordered Grid, and 0 packs them.
+`pages` spreads the glyphs over that many pages, numbered `name_0.png` and on,
+like snowb's Page: a grid in order, a run on each page, and otherwise each
+glyph to the page with the least area so far, the tallest first. Only BMFont
+fonts get more than one, since Connect IQ isn't known to read them and a
+Playdate font is one image, and others warn and build one. `trim = false`
+keeps each glyph in a box an em wide and from the ascender to the descender,
+with room for the stroke, like snowb's No Trim. A stroke's `join` is `round`
+unless set to `miter` or `bevel`, and has no cap, since glyph outlines are
+closed. A gradient takes the place of a colour: `type` is `linear` (the
+default), running towards `angle` degrees clockwise from pointing right, or
+`radial`, and `stops` lists colours by where they fall, like `[{ at = 0, color
+= "#ffffff" }, { at = 1, color = "#606060" }]`. As in snowb, it spans each
 glyph's box, an advance wide and from the ascender to the descender. A pattern
 takes the place of a colour too: a PNG named from the project file, drawn
 `scale` times its size from the pen and the top of the line, and repeating as

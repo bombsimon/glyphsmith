@@ -123,9 +123,9 @@ fn ink_pixels<'a>(
 ) -> impl Iterator<Item = (i32, i32)> + 'a {
     (0..glyph.height).flat_map(move |row| {
         (0..glyph.width).filter_map(move |column| {
-            let page_index = ((glyph.y + row) * font.page.width + glyph.x + column) as usize;
+            let page_index = ((glyph.y + row) * font.pages[0].width + glyph.x + column) as usize;
 
-            (font.page.brightness[page_index] >= ONE_BIT_THRESHOLD)
+            (font.pages[0].brightness[page_index] >= ONE_BIT_THRESHOLD)
                 .then_some((glyph.x_offset + column as i32, glyph.y_offset + row as i32))
         })
     })

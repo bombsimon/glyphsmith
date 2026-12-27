@@ -183,6 +183,9 @@ struct FontSettings {
     /// Glyphs in order in equal cells, this many to a row, rather than packed. 0 packs them.
     #[serde(default)]
     grid_columns: i32,
+    /// How many pages the glyphs are spread over. Only BMFont fonts have more than one.
+    #[serde(default = "one_page")]
+    pages: i32,
     /// `false` keeps every glyph in a box an em wide and a line tall, rather than cut to its
     /// ink.
     #[serde(default = "trims")]
@@ -304,6 +307,10 @@ struct ShadowSettings {
 
 fn trims() -> bool {
     true
+}
+
+fn one_page() -> i32 {
+    1
 }
 
 /// A page size, or `false` to drop one a base font has.
@@ -547,6 +554,7 @@ fn unlisted_value(path: &[&str]) -> Option<toml::Value> {
             Some(toml::Value::Boolean(false))
         }
         ["trim"] => Some(toml::Value::Boolean(true)),
+        ["pages"] => Some(toml::Value::Integer(1)),
         [
             "glyphs",
             _,
@@ -1205,6 +1213,15 @@ impl FontSettings {
             )));
         }
 
+        if self.pages < 1 {
+            return Err(invalid(format!(
+                "{} is {}, expected at least 1",
+                field("pages"),
+                self.pages
+            )));
+        }
+
+        layout.page = self.pages;
         layout.ordered_grid = self.grid_columns > 0;
         layout.columns = self.grid_columns;
         layout.no_trim = !self.trim;
@@ -2871,6 +2888,7 @@ fn settings_table(project: &Project, folder: &Path, images: &ImageFiles) -> toml
             0
         };
         table.insert("grid_columns".to_owned(), integer(columns));
+        table.insert("pages".to_owned(), integer(layout.page.max(1)));
         table.insert("trim".to_owned(), toml::Value::Boolean(!layout.no_trim));
 
         if !layout.auto {
@@ -3614,7 +3632,7 @@ outputs = ["date", { file = "date_large", id = "Big" }]
     #[test]
     fn keeps_every_setting_the_studio_edits() {
         type Edit = fn(&mut Project);
-        let edits: [(&str, Edit); 21] = [
+        let edits: [(&str, Edit); 22] = [
             ("text", |project| project.text.push('9')),
             ("size", |project| project.font_mut().size = 30),
             ("line height", |project| {
@@ -3733,6 +3751,9 @@ outputs = ["date", { file = "date_large", id = "Big" }]
                 layout.ordered_grid = true;
                 layout.columns = 8;
             }),
+            ("pages", |project| {
+                project.layout.get_or_insert_default().page = 3;
+            }),
             ("untrimmed", |project| {
                 project.layout.get_or_insert_default().no_trim = true;
             }),
@@ -3791,6 +3812,7 @@ outputs = ["date", { file = "date_large", id = "Big" }]
                 "padding",
                 "page_size",
                 "grid_columns",
+                "pages",
                 "trim",
                 "y_offset",
             ];

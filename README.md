@@ -55,6 +55,9 @@ Settings. BMFont is the one for game engines, which load the page and tint it.
 BMFont and Playdate fonts carry the font's own kerning. Connect IQ fonts
 don't, since it isn't known whether watches apply it.
 
+A BMFont font can also spread its glyphs over several pages, with `pages = 3`
+or **Pages** in the Font tab, written as `name_0.png`, `name_1.png` and so on.
+
 ## Installing
 
 Download the app from the [releases] page:

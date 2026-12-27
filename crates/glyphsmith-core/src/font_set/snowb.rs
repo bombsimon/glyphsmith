@@ -94,7 +94,6 @@ fn keep_font_files(
 /// defaults, which change nothing in a built font.
 fn unsupported(project: &Project) -> Vec<&'static str> {
     let style = project.style.clone().unwrap_or_default();
-    let layout = project.layout.unwrap_or_default();
     let fills = [style.fill.as_ref(), style.stroke.as_ref()];
 
     [
@@ -111,7 +110,6 @@ fn unsupported(project: &Project) -> Vec<&'static str> {
                 }),
             "patterns that aren't PNG images",
         ),
-        (layout.page > 1, "several pages"),
         (
             style.render.as_ref().is_some_and(|render| render.mode != 0),
             "distance field rendering",

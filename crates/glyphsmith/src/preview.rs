@@ -1179,7 +1179,6 @@ impl DevicePreview {
     ) {
         let font = &built.font;
         let (left, top, _, _) = layer.bounds(font);
-        let page_size = vec2(font.page.width as f32, font.page.height as f32);
 
         for placed in font.layout_text(&layer.text) {
             let glyph = placed.glyph;
@@ -1193,11 +1192,8 @@ impl DevicePreview {
                 position,
                 vec2(glyph.width as f32, glyph.height as f32) * mapping.zoom,
             );
-            let uv = Rect::from_min_size(
-                (vec2(glyph.x as f32, glyph.y as f32) / page_size).to_pos2(),
-                vec2(glyph.width as f32, glyph.height as f32) / page_size,
-            );
-            painter.image(built.texture.id(), rect, uv, layer.color);
+            let (texture, uv) = built.glyph_texture(glyph);
+            painter.image(texture.id(), rect, uv, layer.color);
         }
     }
 

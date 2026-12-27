@@ -1,4 +1,5 @@
-//! Builds a Connect IQ bitmap font, an AngelCode BMFont text file and one PNG page, from a project.
+//! Builds a Connect IQ bitmap font, an AngelCode BMFont text file and its PNG pages, from a
+//! project.
 //!
 //! The page holds white glyphs on opaque black because the compiler reads coverage from
 //! brightness. See <https://www.angelcode.com/products/bmfont/doc/file_format.html>.
@@ -95,6 +96,8 @@ pub struct BitmapGlyph {
     pub x_offset: i32,
     pub y_offset: i32,
     pub x_advance: i32,
+    /// The index of the page it's drawn on.
+    pub page: u32,
 }
 
 /// How much closer, when negative, or further apart `second` sits after `first`, in pixels.
@@ -130,7 +133,8 @@ pub struct BitmapFont {
     pub spacing: i32,
     pub line_height: i32,
     pub base: i32,
-    pub page: Page,
+    /// Always at least one. Only BMFont fonts have more.
+    pub pages: Vec<Page>,
     /// Sorted by letter.
     pub glyphs: Vec<BitmapGlyph>,
     /// The font's own kerning, sorted by pair. Connect IQ fonts have none, since the watch
@@ -243,21 +247,38 @@ impl BitmapFont {
             return playdate::files(self, file_stem);
         }
 
-        let page_file_name = format!("{file_stem}.png");
+        let mut files = vec![OutputFile {
+            name: format!("{file_stem}.fnt"),
+            contents: self.fnt_text(file_stem).into_bytes(),
+        }];
 
-        Ok(vec![
-            OutputFile {
-                name: format!("{file_stem}.fnt"),
-                contents: self.fnt_text(&page_file_name).into_bytes(),
-            },
-            OutputFile {
-                name: page_file_name,
-                contents: self.png()?,
-            },
-        ])
+        for (name, page) in self.page_file_names(file_stem).into_iter().zip(&self.pages) {
+            files.push(OutputFile {
+                name,
+                contents: self.png(page)?,
+            });
+        }
+
+        Ok(files)
     }
 
-    pub fn fnt_text(&self, page_file_name: &str) -> String {
+    /// The page a glyph is drawn on.
+    pub fn page_of(&self, glyph: &BitmapGlyph) -> &Page {
+        &self.pages[glyph.page as usize]
+    }
+
+    /// One page is named after the font, and several are numbered, as BMFont names them.
+    fn page_file_names(&self, file_stem: &str) -> Vec<String> {
+        match self.pages.len() {
+            1 => vec![format!("{file_stem}.png")],
+            count => (0..count)
+                .map(|index| format!("{file_stem}_{index}.png"))
+                .collect(),
+        }
+    }
+
+    /// The `.fnt` text, naming its pages after `file_stem`.
+    pub fn fnt_text(&self, file_stem: &str) -> String {
         let mut text = String::new();
         let face = self.face.replace('"', "'");
         let (padding, spacing) = (self.padding, self.spacing);
@@ -271,19 +292,27 @@ impl BitmapFont {
         .unwrap();
         writeln!(
             text,
-            "common lineHeight={} base={} scaleW={} scaleH={} pages=1 packed=0 alphaChnl=0 \
+            "common lineHeight={} base={} scaleW={} scaleH={} pages={} packed=0 alphaChnl=0 \
              redChnl=4 greenChnl=4 blueChnl=4",
-            self.line_height, self.base, self.page.width, self.page.height
+            self.line_height,
+            self.base,
+            self.pages[0].width,
+            self.pages[0].height,
+            self.pages.len()
         )
         .unwrap();
-        writeln!(text, "page id=0 file=\"{page_file_name}\"").unwrap();
+
+        for (index, name) in self.page_file_names(file_stem).iter().enumerate() {
+            writeln!(text, "page id={index} file=\"{name}\"").unwrap();
+        }
+
         writeln!(text, "chars count={}", self.glyphs.len()).unwrap();
 
         for glyph in &self.glyphs {
             writeln!(
                 text,
                 "char id={} x={} y={} width={} height={} xoffset={} yoffset={} xadvance={} \
-                 page=0 chnl=15",
+                 page={} chnl=15",
                 glyph.letter as u32,
                 glyph.x,
                 glyph.y,
@@ -291,7 +320,8 @@ impl BitmapFont {
                 glyph.height,
                 glyph.x_offset,
                 glyph.y_offset,
-                glyph.x_advance
+                glyph.x_advance,
+                glyph.page
             )
             .unwrap();
         }
@@ -312,11 +342,11 @@ impl BitmapFont {
         text
     }
 
-    /// The BMFont page as a PNG: white on opaque black for Connect IQ, otherwise white on
+    /// A BMFont page as a PNG: white on opaque black for Connect IQ, otherwise white on
     /// transparent.
-    pub fn png(&self) -> Result<Vec<u8>, BuildError> {
+    pub fn png(&self, page: &Page) -> Result<Vec<u8>, BuildError> {
         let mut pixmap =
-            Pixmap::new(self.page.width, self.page.height).expect("page dimensions are at least 1");
+            Pixmap::new(page.width, page.height).expect("page dimensions are at least 1");
         let opaque = self.target == ExportTarget::ConnectIq;
 
         for (pixel, value) in pixmap
@@ -324,7 +354,7 @@ impl BitmapFont {
             .as_chunks_mut::<4>()
             .0
             .iter_mut()
-            .zip(&self.page.brightness)
+            .zip(&page.brightness)
         {
             // Pixmaps hold premultiplied colour, so white at a given alpha is that alpha in every
             // channel.
@@ -341,6 +371,7 @@ struct CharEntry {
     glyph: RenderedGlyph,
     x: u32,
     y: u32,
+    page: u32,
     adjust: Metric,
 }
 
@@ -443,6 +474,7 @@ impl<'a> BitmapFontBuilder<'a> {
                     glyph,
                     x: 0,
                     y: 0,
+                    page: 0,
                     adjust: Self::adjustment(
                         global_adjust,
                         stored.and_then(|glyph| glyph.adjust_metric),
@@ -491,11 +523,36 @@ impl<'a> BitmapFontBuilder<'a> {
                 (glyph.width + 2 * padding, glyph.height + 2 * padding)
             })
             .collect();
-        let atlas = Self::pack(&sizes, &layout)?;
+        let page_count = if target == ExportTarget::Bmfont {
+            layout.page.max(1) as usize
+        } else {
+            if layout.page > 1 {
+                // Connect IQ isn't known to read more, and a Playdate font is one image.
+                warnings.push(format!(
+                    "only BMFont fonts get several pages, so this {} font has one",
+                    target.label()
+                ));
+            }
 
-        for (index, placement) in inked.iter().zip(&atlas.placements) {
-            entries[*index].x = placement.x;
-            entries[*index].y = placement.y;
+            1
+        };
+        let mut pages = Vec::with_capacity(page_count);
+
+        for (page, on_page) in Self::distribute(&sizes, page_count, layout.ordered_grid)
+            .into_iter()
+            .enumerate()
+        {
+            let page_sizes: Vec<(u32, u32)> = on_page.iter().map(|index| sizes[*index]).collect();
+            let atlas = Self::pack(&page_sizes, &layout)?;
+
+            for (index, placement) in on_page.iter().zip(&atlas.placements) {
+                let entry = &mut entries[inked[*index]];
+                entry.x = placement.x;
+                entry.y = placement.y;
+                entry.page = page as u32;
+            }
+
+            pages.push((atlas.width, atlas.height));
         }
 
         let metrics = VerticalMetrics::of(&faces[0], size);
@@ -515,7 +572,13 @@ impl<'a> BitmapFontBuilder<'a> {
             // Moving every glyph moves the baseline with them.
             base: (metrics.ascender.round() as i32 + global_adjust.y_offset)
                 .clamp(0, line_height.max(0)),
-            page: Self::page(&entries, padding, atlas.width, atlas.height, target),
+            pages: pages
+                .into_iter()
+                .enumerate()
+                .map(|(index, (width, height))| {
+                    Self::page(&entries, index as u32, padding, width, height, target)
+                })
+                .collect(),
             glyphs,
             kerning,
             warnings,
@@ -622,6 +685,46 @@ impl<'a> BitmapFontBuilder<'a> {
             .collect()
     }
 
+    /// Splits the glyphs, by their indices, between `count` pages as snowb does: in order for a
+    /// grid, otherwise each to the page with the least area so far, the tallest first.
+    fn distribute(sizes: &[(u32, u32)], count: usize, in_order: bool) -> Vec<Vec<usize>> {
+        if in_order {
+            let per_page = sizes.len().div_ceil(count).max(1);
+            let mut pages: Vec<Vec<usize>> = (0..sizes.len())
+                .collect::<Vec<_>>()
+                .chunks(per_page)
+                .map(<[usize]>::to_vec)
+                .collect();
+            pages.resize(count, Vec::new());
+
+            return pages;
+        }
+
+        let mut order: Vec<usize> = (0..sizes.len()).collect();
+        order.sort_by_key(|index| {
+            let (width, height) = sizes[*index];
+
+            std::cmp::Reverse((height, u64::from(width) * u64::from(height)))
+        });
+        let mut pages = vec![Vec::new(); count];
+        let mut areas = vec![0.0; count];
+        let mut heights = vec![0u32; count];
+
+        for index in order {
+            let (width, height) = sizes[index];
+            // Weighing the tallest glyph a little keeps pages of tall glyphs from growing most.
+            let score = |page: usize| areas[page] + f64::from(heights[page]) * 0.5;
+            let best = (0..count)
+                .min_by(|first, second| score(*first).total_cmp(&score(*second)))
+                .unwrap_or(0);
+            pages[best].push(index);
+            areas[best] += f64::from(width) * f64::from(height);
+            heights[best] = heights[best].max(height);
+        }
+
+        pages
+    }
+
     /// Packs the glyphs onto the smallest page, or in a grid, within the page size the layout
     /// sets and at exactly that size when it's fixed.
     fn pack(sizes: &[(u32, u32)], layout: &Layout) -> Result<PackedAtlas, BuildError> {
@@ -710,6 +813,7 @@ impl<'a> BitmapFontBuilder<'a> {
             x_offset: entry.adjust.x_offset + glyph.x_offset - border,
             y_offset: entry.adjust.y_offset + glyph.y_offset - border,
             x_advance: x_advance.ceil() as i32,
+            page: entry.page,
         }
     }
 
@@ -848,6 +952,7 @@ impl<'a> BitmapFontBuilder<'a> {
 
     fn page(
         entries: &[CharEntry],
+        index: u32,
         padding: u32,
         width: u32,
         height: u32,
@@ -855,7 +960,10 @@ impl<'a> BitmapFontBuilder<'a> {
     ) -> Page {
         let mut brightness = vec![0; (width * height) as usize];
 
-        for entry in entries.iter().filter(|entry| !entry.glyph.is_empty()) {
+        for entry in entries
+            .iter()
+            .filter(|entry| entry.page == index && !entry.glyph.is_empty())
+        {
             let glyph = &entry.glyph;
 
             for row in 0..glyph.height {
@@ -1025,6 +1133,65 @@ mod tests {
     }
 
     #[test]
+    fn spreads_bmfont_glyphs_over_the_pages_asked_for() {
+        let mut project = sample_project();
+        ExportTarget::Bmfont.set_on(&mut project);
+        project.layout.get_or_insert_default().page = 3;
+
+        let font = BitmapFontBuilder::new(&project).build().unwrap();
+        let files = font.files("comic").unwrap();
+        let fnt = String::from_utf8(files[0].contents.clone()).unwrap();
+        let names: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
+        let inked = font.glyphs.iter().filter(|glyph| glyph.width > 0);
+
+        assert_eq!(
+            names,
+            ["comic.fnt", "comic_0.png", "comic_1.png", "comic_2.png"]
+        );
+        assert!(fnt.contains("pages=3"));
+        assert!(fnt.contains("page id=2 file=\"comic_2.png\""));
+        assert_eq!(
+            inked
+                .clone()
+                .map(|glyph| glyph.page)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([0, 1, 2])
+        );
+
+        for glyph in inked {
+            let page = font.page_of(glyph);
+            assert!(glyph.x + glyph.width <= page.width && glyph.y + glyph.height <= page.height);
+            assert!(fnt.contains(&format!(
+                "char id={} x={} y={}",
+                glyph.letter as u32, glyph.x, glyph.y
+            )));
+        }
+
+        // A grid keeps the glyphs in order, a run of them on each page.
+        project.layout.as_mut().unwrap().ordered_grid = true;
+        project.layout.as_mut().unwrap().columns = 2;
+        let grid = BitmapFontBuilder::new(&project).build().unwrap();
+        let pages: Vec<u32> = project
+            .characters()
+            .filter_map(|letter| grid.glyph(letter))
+            .filter(|glyph| glyph.width > 0)
+            .map(|glyph| glyph.page)
+            .collect();
+        assert!(pages.is_sorted(), "{pages:?}");
+
+        // Connect IQ isn't known to read more than one.
+        ExportTarget::ConnectIq.set_on(&mut project);
+        let watch = BitmapFontBuilder::new(&project).build().unwrap();
+        assert_eq!(watch.pages.len(), 1);
+        assert!(
+            watch
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("several pages"))
+        );
+    }
+
+    #[test]
     fn writes_transparent_pages_for_game_engines() {
         let mut project = sample_project();
         ExportTarget::Bmfont.set_on(&mut project);
@@ -1048,7 +1215,7 @@ mod tests {
         let font = BitmapFontBuilder::new(&project).build().unwrap();
 
         assert!(
-            font.page
+            font.pages[0]
                 .brightness
                 .iter()
                 .all(|value| matches!(value, 0 | 255))
@@ -1076,7 +1243,7 @@ mod tests {
         );
         assert_eq!(font.text_width("12"), one.x_advance - 3 + two.x_advance);
         assert!(
-            font.fnt_text("comic.png")
+            font.fnt_text("comic")
                 .ends_with("kernings count=1\nkerning first=49 second=50 amount=-3\n")
         );
 
@@ -1138,7 +1305,7 @@ mod tests {
 
         assert_eq!(font.target, ExportTarget::ConnectIq);
         assert!(font.kerning.is_empty());
-        assert!(!font.fnt_text("comic.png").contains("kerning"));
+        assert!(!font.fnt_text("comic").contains("kerning"));
         assert!(
             font.warnings
                 .iter()
@@ -1159,26 +1326,27 @@ mod tests {
 
             BitmapFontBuilder::new(&project).build()
         };
-        let roomy = auto.page.width.max(auto.page.height) as i32 * 2;
+        let roomy = auto.pages[0].width.max(auto.pages[0].height) as i32 * 2;
 
         let trimmed = sized(roomy, roomy, false).unwrap();
         assert_eq!(
-            (trimmed.page.width, trimmed.page.height),
-            (auto.page.width, auto.page.height)
+            (trimmed.pages[0].width, trimmed.pages[0].height),
+            (auto.pages[0].width, auto.pages[0].height)
         );
 
         let fixed = sized(roomy, roomy, true).unwrap();
         assert_eq!(
-            (fixed.page.width, fixed.page.height),
+            (fixed.pages[0].width, fixed.pages[0].height),
             (roomy as u32, roomy as u32)
         );
-        assert_eq!(fixed.page.brightness.len(), (roomy * roomy) as usize);
+        assert_eq!(fixed.pages[0].brightness.len(), (roomy * roomy) as usize);
 
-        let wide = auto.page.width as i32 * 3 / 2;
+        let wide = auto.pages[0].width as i32 * 3 / 2;
         let rows = sized(wide, roomy, false).unwrap();
-        assert!(rows.page.width <= wide as u32);
+        assert!(rows.pages[0].width <= wide as u32);
         assert!(rows.glyphs.iter().all(|glyph| {
-            glyph.x + glyph.width <= rows.page.width && glyph.y + glyph.height <= rows.page.height
+            glyph.x + glyph.width <= rows.pages[0].width
+                && glyph.y + glyph.height <= rows.pages[0].height
         }));
 
         assert!(matches!(

@@ -909,6 +909,13 @@ impl FontPanel {
         });
         Self::page_size(ui, layout, origins);
         Self::grid(ui, layout, origins);
+        origins.row(ui, "Pages", "pages", |ui| {
+            layout.page = layout.page.max(1);
+
+            theme::number_field(ui, DragValue::new(&mut layout.page).range(1..=64))
+                .on_hover_text("How many pages the glyphs are spread over, for BMFont fonts only")
+                .changed()
+        });
         origins.row(ui, "Trim", "trim", |ui| {
             let mut trim = !layout.no_trim;
             let changed = theme::toggle(ui, &mut trim)

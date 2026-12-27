@@ -1,10 +1,11 @@
-//! The built font page, as the texture the preview draws from and as a panel to pick glyphs.
+//! The built font's pages, as the textures the preview draws from and as a panel to pick
+//! glyphs.
 
 use eframe::egui::{
     self, Align2, Color32, ColorImage, Rect, Response, Sense, Stroke, StrokeKind, TextureHandle,
     TextureOptions, Ui, Vec2, pos2, vec2,
 };
-use glyphsmith_core::bmfont::{BitmapFont, BitmapGlyph};
+use glyphsmith_core::bmfont::{BitmapFont, BitmapGlyph, Page};
 use glyphsmith_core::character;
 
 use crate::theme;
@@ -16,11 +17,12 @@ const PAGE_INSET: f32 = 3.0;
 pub const GLYPH_TILE_SIZE: f32 = 44.0;
 const GLYPH_TILE_INSET: f32 = 6.0;
 
-/// A built font and its page uploaded as a texture.
+/// A built font and its pages uploaded as textures.
 pub struct BuiltFont {
     pub font: BitmapFont,
-    /// White with the page brightness as alpha, so text can be tinted any colour.
-    pub texture: TextureHandle,
+    /// One for each page, white with its brightness as alpha, so text can be tinted any
+    /// colour.
+    textures: Vec<TextureHandle>,
 }
 
 /// Nearest keeps glyph pixels crisp when zoomed, as they are on the watch.
@@ -28,38 +30,90 @@ const PAGE_TEXTURE_OPTIONS: TextureOptions = TextureOptions::NEAREST;
 
 impl BuiltFont {
     pub fn new(ui: &Ui, font: BitmapFont) -> Self {
-        let texture =
-            ui.ctx()
-                .load_texture("font-page", Self::page_image(&font), PAGE_TEXTURE_OPTIONS);
+        let mut built = Self {
+            font,
+            textures: Vec::new(),
+        };
+        built.upload(ui.ctx());
 
-        Self { font, texture }
+        built
     }
 
-    /// Swaps in a newly built font, reusing the texture of the old one.
-    pub fn replace(&mut self, font: BitmapFont) {
-        self.texture
-            .set(Self::page_image(&font), PAGE_TEXTURE_OPTIONS);
+    /// Swaps in a newly built font, reusing the textures of the old one.
+    pub fn replace(&mut self, ui: &Ui, font: BitmapFont) {
         self.font = font;
+        self.upload(ui.ctx());
     }
 
-    fn page_image(font: &BitmapFont) -> ColorImage {
-        let pixels = font
-            .page
+    fn upload(&mut self, context: &egui::Context) {
+        self.textures.truncate(self.font.pages.len());
+
+        for (index, page) in self.font.pages.iter().enumerate() {
+            match self.textures.get_mut(index) {
+                Some(texture) => texture.set(Self::page_image(page), PAGE_TEXTURE_OPTIONS),
+                None => self.textures.push(context.load_texture(
+                    format!("font-page-{index}"),
+                    Self::page_image(page),
+                    PAGE_TEXTURE_OPTIONS,
+                )),
+            }
+        }
+    }
+
+    fn page_image(page: &Page) -> ColorImage {
+        let pixels = page
             .brightness
             .iter()
             .map(|brightness| Color32::from_white_alpha(*brightness))
             .collect();
 
-        ColorImage::new(
-            [font.page.width as usize, font.page.height as usize],
-            pixels,
-        )
+        ColorImage::new([page.width as usize, page.height as usize], pixels)
     }
 
-    /// The page as exported, white on black, with the selected glyph outlined.
+    /// Where a glyph is drawn from: its page's texture and its place on it, as a share of the
+    /// page.
+    pub fn glyph_texture(&self, glyph: &BitmapGlyph) -> (&TextureHandle, Rect) {
+        let page = self.font.page_of(glyph);
+        let page_size = vec2(page.width as f32, page.height as f32);
+        let uv = Rect::from_min_size(
+            (vec2(glyph.x as f32, glyph.y as f32) / page_size).to_pos2(),
+            vec2(glyph.width as f32, glyph.height as f32) / page_size,
+        );
+
+        (&self.textures[glyph.page as usize], uv)
+    }
+
+    /// The pages as exported, white on black, with the selected glyph outlined.
     pub fn page_view(&self, ui: &mut Ui, selected: &mut Option<char>) {
+        let count = self.font.pages.len();
+
+        for (index, page) in self.font.pages.iter().enumerate() {
+            if count > 1 {
+                theme::caption(ui, format!("Page {} of {count}", index + 1));
+            }
+
+            self.single_page_view(ui, index as u32, page, selected);
+        }
+
         let font = &self.font;
-        let page_size = vec2(font.page.width as f32, font.page.height as f32);
+        let first = &font.pages[0];
+        theme::caption(
+            ui,
+            format!(
+                "{} × {} px, {} glyphs, line height {}, base {}",
+                first.width,
+                first.height,
+                font.glyphs.len(),
+                font.line_height,
+                font.base
+            ),
+        );
+    }
+
+    fn single_page_view(&self, ui: &mut Ui, index: u32, page: &Page, selected: &mut Option<char>) {
+        let font = &self.font;
+        let on_page = |glyph: &&BitmapGlyph| glyph.page == index;
+        let page_size = vec2(page.width as f32, page.height as f32);
         let scale = ((ui.available_width() - 2.0 * PAGE_INSET) / page_size.x).clamp(0.25, 4.0);
         let (response, painter) = ui.allocate_painter(
             page_size * scale + Vec2::splat(2.0 * PAGE_INSET),
@@ -69,7 +123,12 @@ impl BuiltFont {
         let page_rect = response.rect.shrink(PAGE_INSET);
         let full_uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         painter.rect_filled(page_rect, 0.0, Color32::BLACK);
-        painter.image(self.texture.id(), page_rect, full_uv, Color32::WHITE);
+        painter.image(
+            self.textures[index as usize].id(),
+            page_rect,
+            full_uv,
+            Color32::WHITE,
+        );
         let glyph_rect = |glyph: &BitmapGlyph| {
             Rect::from_min_size(
                 page_rect.min + vec2(glyph.x as f32, glyph.y as f32) * scale,
@@ -83,12 +142,16 @@ impl BuiltFont {
             *selected = font
                 .glyphs
                 .iter()
+                .filter(on_page)
                 .find(|glyph| glyph_rect(glyph).contains(pointer))
                 .map(|glyph| glyph.letter)
                 .or(*selected);
         }
 
-        if let Some(glyph) = selected.and_then(|letter| font.glyph(letter)) {
+        if let Some(glyph) = selected
+            .and_then(|letter| font.glyph(letter))
+            .filter(|glyph| glyph.page == index)
+        {
             painter.rect_stroke(
                 glyph_rect(glyph),
                 0.0,
@@ -96,18 +159,6 @@ impl BuiltFont {
                 StrokeKind::Outside,
             );
         }
-
-        theme::caption(
-            ui,
-            format!(
-                "{} × {} px, {} glyphs, line height {}, base {}",
-                font.page.width,
-                font.page.height,
-                font.glyphs.len(),
-                font.line_height,
-                font.base
-            ),
-        );
     }
 
     /// One glyph drawn from the page and scaled to fit a tile, for picking it from a grid.
@@ -131,18 +182,14 @@ impl BuiltFont {
             .filter(|glyph| glyph.width > 0 && glyph.height > 0)
         {
             Some(glyph) => {
-                let page_size = vec2(self.font.page.width as f32, self.font.page.height as f32);
                 let glyph_size = vec2(glyph.width as f32, glyph.height as f32);
                 let room = rect.shrink(GLYPH_TILE_INSET).size();
                 // Small glyphs stay pixel sharp at whole multiples, large ones shrink to fit.
                 let fit = (room.x / glyph_size.x).min(room.y / glyph_size.y);
                 let scale = if fit >= 1.0 { fit.floor() } else { fit };
-                let uv = Rect::from_min_size(
-                    (vec2(glyph.x as f32, glyph.y as f32) / page_size).to_pos2(),
-                    glyph_size / page_size,
-                );
+                let (texture, uv) = self.glyph_texture(glyph);
                 painter.image(
-                    self.texture.id(),
+                    texture.id(),
                     Rect::from_center_size(rect.center(), glyph_size * scale),
                     uv,
                     text_color,

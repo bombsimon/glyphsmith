@@ -550,7 +550,7 @@ impl StudioApp {
         match result {
             Ok(font) => {
                 match &mut self.built {
-                    Some(built) => built.replace(font),
+                    Some(built) => built.replace(ui, font),
                     None => self.built = Some(BuiltFont::new(ui, font)),
                 }
 
@@ -644,7 +644,7 @@ impl StudioApp {
         for (id, font) in fonts {
             match font {
                 Ok(font) => match self.face_fonts.get_mut(&id) {
-                    Some(built) => built.replace(font),
+                    Some(built) => built.replace(ui, font),
                     None => {
                         self.face_fonts.insert(id, BuiltFont::new(ui, font));
                     }

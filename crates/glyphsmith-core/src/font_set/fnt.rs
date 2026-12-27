@@ -41,6 +41,7 @@ struct FntFile {
     outline: i32,
     line_height: i32,
     base: i32,
+    pages: i32,
     characters: Vec<char>,
     has_kerning: bool,
 }
@@ -118,6 +119,7 @@ fn parse(text: &str) -> FntFile {
             "common" => {
                 file.line_height = number("lineHeight");
                 file.base = number("base");
+                file.pages = number("pages");
             }
             "char" => {
                 let character = u32::try_from(number("id")).ok().and_then(char::from_u32);
@@ -283,6 +285,7 @@ fn project(file: &FntFile, font: Option<&FontResource>) -> (Project, Vec<String>
     let layout = project.layout.get_or_insert_default();
     layout.padding = file.padding.into_iter().max().unwrap_or_default().max(0);
     layout.spacing = file.spacing.into_iter().max().unwrap_or_default().max(0);
+    layout.page = file.pages.max(1);
 
     if file.padding.iter().any(|side| *side != file.padding[0]) {
         left_out.push("uneven padding, now the largest side all round".to_owned());
@@ -410,6 +413,7 @@ kerning first=49 second=49 amount=-1
                 outline: 2,
                 line_height: 40,
                 base: 31,
+                pages: 1,
                 characters: vec![' ', '0', '1', ':'],
                 has_kerning: true,
             }
@@ -461,7 +465,7 @@ kerning first=49 second=49 amount=-1
         .unwrap();
         let built = BitmapFontBuilder::new(&original).build().unwrap();
         let fnt_path = folder.path().join("clock.fnt");
-        fs::write(&fnt_path, built.fnt_text("clock.png")).unwrap();
+        fs::write(&fnt_path, built.fnt_text("clock")).unwrap();
 
         let imported = import(&[fnt_path], folder.path()).unwrap();
         let project = folder.path().join("face.toml");
@@ -474,7 +478,7 @@ kerning first=49 second=49 amount=-1
         assert_eq!(imported.dropped, Vec::<String>::new());
         assert!(imported.text.contains("file = \"sample.ttf\""));
         assert_eq!(set.fonts[0].project.text, "0123456789:");
-        assert_eq!(rebuilt.fnt_text("clock.png"), built.fnt_text("clock.png"));
+        assert_eq!(rebuilt.fnt_text("clock"), built.fnt_text("clock"));
     }
 
     #[test]
