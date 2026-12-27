@@ -15,7 +15,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::bmfont::{
-    BitmapFontBuilder, GRADIENT_FILL, LINEAR_GRADIENT, RADIAL_GRADIENT, SOLID_FILL,
+    BitmapFontBuilder, GRADIENT_FILL, LINEAR_GRADIENT, PATTERN_FILL, RADIAL_GRADIENT, SOLID_FILL,
 };
 use crate::character;
 use crate::device::{DeviceCatalog, ScreenShape};
@@ -26,16 +26,19 @@ use crate::fonts_xml::resource_id;
 use crate::project::new_project;
 use crate::sbf::{
     ExportOutput, Fill, FontResource, FontSource, GlyphSource, Gradient, GradientColor, Metric,
-    Project, ReferenceScreen, Shadow,
+    PatternTexture, Project, ReferenceScreen, Shadow,
 };
 use crate::screen_scale::scale_for_screen;
 use crate::target::ExportTarget;
 
 /// Keys a font keeps to itself: extending a font takes its look, not where it goes.
 mod fnt;
+mod image_files;
 pub mod import;
 mod presets;
 pub mod snowb;
+
+pub use image_files::ImageFiles;
 
 /// What a font never takes from the one it extends: `outputs`, or the two would write the same
 /// files.
@@ -48,6 +51,8 @@ const STROKE_PLACEMENTS: [&str; 3] = ["outside", "center", "inside"];
 /// How a stroke turns corners, named as canvas names them. Caps never show, as outlines are
 /// closed.
 const STROKE_JOINS: [&str; 3] = ["round", "miter", "bevel"];
+/// How a pattern repeats, named as canvas names them.
+const PATTERN_REPEATS: [&str; 4] = ["repeat", "repeat-x", "repeat-y", "no-repeat"];
 
 #[derive(Debug, Error)]
 pub enum FontSetError {
@@ -165,6 +170,9 @@ struct FontSettings {
     /// Fills glyphs with a gradient in place of `color`.
     #[serde(default)]
     gradient: Option<GradientChoice>,
+    /// Fills glyphs with a repeated image in place of `color`.
+    #[serde(default)]
+    pattern: Option<PatternChoice>,
     #[serde(default)]
     spacing: Option<i32>,
     #[serde(default)]
@@ -218,6 +226,33 @@ struct StrokeSettings {
     join: Option<String>,
     #[serde(default)]
     gradient: Option<GradientSettings>,
+    #[serde(default)]
+    pattern: Option<PatternSettings>,
+}
+
+/// A pattern, or `false` to drop one a base font has.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PatternChoice {
+    Off(bool),
+    On(PatternSettings),
+}
+
+/// An image repeated across glyphs from the pen and the top of the line, like a canvas
+/// pattern.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatternSettings {
+    /// A PNG, relative to the project file.
+    image: String,
+    #[serde(default = "unscaled")]
+    scale: f64,
+    #[serde(default)]
+    repeat: Option<String>,
+}
+
+fn unscaled() -> f64 {
+    1.0
 }
 
 /// A gradient, or `false` to drop one a base font has.
@@ -367,6 +402,8 @@ pub struct FontSet {
     pub preview_screen: Option<ReferenceScreen>,
     /// What keeps the fonts from being exported, like two writing the same file.
     pub problems: Vec<String>,
+    /// Images the fonts name, like patterns, with what was read from them.
+    pub images: ImageFiles,
 }
 
 /// What the face preview shows behind its texts.
@@ -496,7 +533,7 @@ fn unlisted_value(path: &[&str]) -> Option<toml::Value> {
         ["sharpness" | "padding" | "grid_columns" | "x_offset" | "y_offset" | "x_advance"] => {
             zero()
         }
-        ["stroke" | "shadow" | "inner_shadow" | "gradient" | "page_size"] => {
+        ["stroke" | "shadow" | "inner_shadow" | "gradient" | "pattern" | "page_size"] => {
             Some(toml::Value::Boolean(false))
         }
         ["trim"] => Some(toml::Value::Boolean(true)),
@@ -586,6 +623,7 @@ impl FontSet {
             screens.covered(name, &mut Vec::new())?;
         }
 
+        let mut images = loader.chosen_images.clone();
         let fonts = file
             .fonts
             .keys()
@@ -595,8 +633,14 @@ impl FontSet {
                 let settings: FontSettings = toml::Value::Table(resolved.clone())
                     .try_into()
                     .map_err(|error| invalid(format!("fonts.{name}: {error}")))?;
-                let mut project =
-                    settings.into_project(name, folder, &file.output, &screens, loader)?;
+                let mut project = settings.into_project(
+                    name,
+                    folder,
+                    &file.output,
+                    &screens,
+                    loader,
+                    &mut images,
+                )?;
 
                 if let Some(target) = target {
                     target.set_on(&mut project);
@@ -636,6 +680,7 @@ impl FontSet {
             preview_device: file.preview_device,
             preview_screen,
             problems,
+            images,
         })
     }
 }
@@ -1000,6 +1045,7 @@ impl FontSettings {
         output: &str,
         screens: &Screens,
         loader: &mut FontLoader,
+        images: &mut ImageFiles,
     ) -> Result<Project, FontSetError> {
         let field = |key: &str| format!("fonts.{name}.{key}");
         let size = self
@@ -1040,6 +1086,32 @@ impl FontSettings {
             style.fill.get_or_insert_default().color = color.clone();
         }
 
+        if matches!(self.gradient, Some(GradientChoice::On(_)))
+            && matches!(self.pattern, Some(PatternChoice::On(_)))
+        {
+            return Err(invalid(format!(
+                "{} and {} are both set, expected one",
+                field("gradient"),
+                field("pattern")
+            )));
+        }
+
+        match &self.pattern {
+            Some(PatternChoice::On(pattern)) => {
+                let texture = pattern.to_texture(&field("pattern"), folder, images)?;
+                let fill = style.fill.get_or_insert_default();
+                fill.r#type = PATTERN_FILL;
+                fill.pattern_texture = Some(texture);
+            }
+            Some(PatternChoice::Off(true)) => {
+                return Err(invalid(format!(
+                    "{} needs an image, like {{ image = \"wood.png\" }}",
+                    field("pattern")
+                )));
+            }
+            Some(PatternChoice::Off(false)) | None => {}
+        }
+
         match &self.gradient {
             Some(GradientChoice::On(gradient)) => {
                 let fill = style.fill.get_or_insert_default();
@@ -1058,7 +1130,7 @@ impl FontSettings {
         match &self.stroke {
             Some(StrokeChoice::On(stroke)) => {
                 style.use_stroke = true;
-                style.stroke = Some(stroke.to_fill(&field("stroke"))?);
+                style.stroke = Some(stroke.to_fill(&field("stroke"), folder, images)?);
             }
             Some(StrokeChoice::Off(true)) => {
                 return Err(invalid(format!(
@@ -1179,7 +1251,12 @@ impl FontSettings {
 }
 
 impl StrokeSettings {
-    fn to_fill(&self, field: &str) -> Result<Fill, FontSetError> {
+    fn to_fill(
+        &self,
+        field: &str,
+        folder: &Path,
+        images: &mut ImageFiles,
+    ) -> Result<Fill, FontSetError> {
         let placement = self.placement.as_deref().unwrap_or("outside");
         let stroke_type = STROKE_PLACEMENTS
             .iter()
@@ -1200,26 +1277,94 @@ impl StrokeSettings {
             )));
         }
 
+        if self.gradient.is_some() && self.pattern.is_some() {
+            return Err(invalid(format!(
+                "{field}.gradient and {field}.pattern are both set, expected one"
+            )));
+        }
+
         let gradient = self
             .gradient
             .as_ref()
             .map(|gradient| gradient.to_gradient(&format!("{field}.gradient")))
             .transpose()?;
+        let pattern_texture = self
+            .pattern
+            .as_ref()
+            .map(|pattern| pattern.to_texture(&format!("{field}.pattern"), folder, images))
+            .transpose()?;
+        let fill_type = if gradient.is_some() {
+            GRADIENT_FILL
+        } else if pattern_texture.is_some() {
+            PATTERN_FILL
+        } else {
+            SOLID_FILL
+        };
 
         Ok(Fill {
-            r#type: if gradient.is_some() {
-                GRADIENT_FILL
-            } else {
-                SOLID_FILL
-            },
+            r#type: fill_type,
             color: self.color.clone().unwrap_or_else(|| "#ffffff".to_owned()),
             gradient,
+            pattern_texture,
             width: self.width,
             line_cap: "round".to_owned(),
             line_join: join.to_owned(),
             stroke_type: stroke_type as i32,
-            ..Default::default()
         })
+    }
+}
+
+impl PatternSettings {
+    fn to_texture(
+        &self,
+        field: &str,
+        folder: &Path,
+        images: &mut ImageFiles,
+    ) -> Result<PatternTexture, FontSetError> {
+        let repeat = self.repeat.as_deref().unwrap_or("repeat");
+
+        if !PATTERN_REPEATS.contains(&repeat) {
+            return Err(invalid(format!(
+                "{field}.repeat is {repeat}, expected one of {}",
+                PATTERN_REPEATS.join(", ")
+            )));
+        }
+
+        if self.scale <= 0.0 {
+            return Err(invalid(format!(
+                "{field}.scale is {}, expected more than 0",
+                self.scale
+            )));
+        }
+
+        Ok(PatternTexture {
+            buffer: images.read(folder, &self.image, &format!("{field}.image"))?,
+            scale: self.scale,
+            repetition: repeat.to_owned(),
+        })
+    }
+
+    /// The settings that give a fill's pattern, when it has one from a file that was read.
+    fn table(fill: &Fill, images: &ImageFiles) -> Option<toml::Value> {
+        let texture = fill
+            .pattern_texture
+            .as_ref()
+            .filter(|_| fill.r#type == PATTERN_FILL)?;
+        let mut settings = toml::Table::new();
+        settings.insert(
+            "image".to_owned(),
+            toml::Value::String(images.name_of(&texture.buffer)?.to_owned()),
+        );
+        settings.insert(
+            "scale".to_owned(),
+            toml::Value::Float(rounded_share(texture.scale as f32)),
+        );
+        settings.insert(
+            "repeat".to_owned(),
+            toml::Value::String(texture.repetition.clone()),
+        );
+
+        Some(toml::Value::Table(settings))
     }
 }
 
@@ -1489,6 +1634,9 @@ impl GlyphGroup {
 #[derive(Default)]
 pub struct FontLoader {
     fonts: HashMap<(String, String), Bytes>,
+    /// Images chosen in the studio, kept so a setting can still name one after reading the
+    /// file again, before the setting is written.
+    chosen_images: ImageFiles,
 }
 
 impl FontLoader {
@@ -1708,10 +1856,27 @@ impl FontSetDocument {
         })
     }
 
+    /// Reads an image chosen for a font, like a pattern, so a setting written next can name
+    /// it from the project file's folder.
+    pub fn add_image(&mut self, path: &Path) -> Result<(), FontSetError> {
+        // Both resolved, as a dialog may give a path through a link the folder doesn't take.
+        let path = absolute(path);
+        let name = crate::paths::relative_path(&path, &absolute(&self.folder))
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        self.set.images.read(&self.folder, &name, "the image")?;
+        self.loader
+            .chosen_images
+            .read(&self.folder, &name, "the image")?;
+
+        Ok(())
+    }
+
     /// A setting as the file writes it, like `size` or `stroke`, taken from a font edited in
     /// the studio.
     pub fn setting_of(&self, project: &Project, key: &str) -> Result<toml::Value, FontSetError> {
-        let settings = settings_table(project, &self.folder);
+        let settings = settings_table(project, &self.folder, &self.set.images);
 
         match settings.get(key) {
             Some(value) => Ok(value.clone()),
@@ -2044,7 +2209,7 @@ impl FontSetDocument {
     pub fn new_font(&mut self, like: usize) -> Result<String, FontSetError> {
         let key = self.unused_key("font");
         let template = &self.set.fonts[like];
-        let settings = settings_table(&template.project, &self.folder);
+        let settings = settings_table(&template.project, &self.folder, &self.set.images);
         let screens = self
             .document
             .get("fonts")
@@ -2153,16 +2318,19 @@ impl FontSetDocument {
         }
 
         if folder != self.folder {
-            let old_folder = self.folder.clone();
-
-            self.change(|document| {
+            // The moved paths are read from the new folder, where images must be found.
+            let old_folder = std::mem::replace(&mut self.folder, folder.clone());
+            let moved = self.change(|document| {
                 move_paths(document, &old_folder, &folder, bring_files);
 
                 Ok(())
-            })?;
-            self.folder = folder;
-            // Reading again finds the font files from the new folder.
-            self.transact(|_| Ok(()))?;
+            });
+
+            if let Err(error) = moved {
+                self.folder = old_folder;
+
+                return Err(error);
+            }
         }
 
         Ok(fs::write(path, self.text())?)
@@ -2458,11 +2626,11 @@ fn file_paths_mut(document: &mut toml_edit::DocumentMut) -> Vec<&mut toml_edit::
                     paths.push(image);
                 }
             }
-            "defaults" => paths.extend(source_files_mut(item)),
+            "defaults" => paths.extend(font_files_mut(item)),
             "fonts" => {
                 if let Some(fonts) = item.as_table_like_mut() {
                     for (_, font) in fonts.iter_mut() {
-                        paths.extend(source_files_mut(font));
+                        paths.extend(font_files_mut(font));
                     }
                 }
             }
@@ -2473,16 +2641,39 @@ fn file_paths_mut(document: &mut toml_edit::DocumentMut) -> Vec<&mut toml_edit::
     paths
 }
 
-/// The `file` of each source a table lists.
-fn source_files_mut(item: &mut toml_edit::Item) -> Vec<&mut toml_edit::Value> {
-    item.as_table_like_mut()
-        .and_then(|table| table.get_mut("sources"))
-        .and_then(toml_edit::Item::as_array_mut)
-        .into_iter()
-        .flat_map(|sources| sources.iter_mut())
-        .filter_map(|source| source.as_inline_table_mut())
-        .filter_map(|source| source.get_mut("file"))
-        .collect()
+/// The files a font's table names: the `file` of each source, and pattern images.
+fn font_files_mut(item: &mut toml_edit::Item) -> Vec<&mut toml_edit::Value> {
+    let Some(table) = item.as_table_like_mut() else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+
+    for (key, value) in table.iter_mut() {
+        match key.get() {
+            "sources" => paths.extend(
+                value
+                    .as_array_mut()
+                    .into_iter()
+                    .flat_map(|sources| sources.iter_mut())
+                    .filter_map(|source| source.as_inline_table_mut())
+                    .filter_map(|source| source.get_mut("file")),
+            ),
+            "pattern" => paths.extend(pattern_image_mut(value)),
+            "stroke" => paths.extend(
+                value
+                    .as_table_like_mut()
+                    .and_then(|stroke| stroke.get_mut("pattern"))
+                    .and_then(pattern_image_mut),
+            ),
+            _ => {}
+        }
+    }
+
+    paths
+}
+
+fn pattern_image_mut(item: &mut toml_edit::Item) -> Option<&mut toml_edit::Value> {
+    item.as_table_like_mut()?.get_mut("image")?.as_value_mut()
 }
 
 /// What a new project starts as.
@@ -2529,7 +2720,7 @@ fn edit_value(value: &toml::Value) -> toml_edit::Value {
 }
 
 /// A font's settings in the file's own words, to compare before and after an edit.
-fn settings_table(project: &Project, folder: &Path) -> toml::Table {
+fn settings_table(project: &Project, folder: &Path, images: &ImageFiles) -> toml::Table {
     let mut table = toml::Table::new();
     let fonts = project.font().map_or(&[][..], |font| font.fonts.as_slice());
     let source_names: Vec<String> = fonts.iter().map(source_name).collect();
@@ -2568,6 +2759,10 @@ fn settings_table(project: &Project, folder: &Path) -> toml::Table {
             if let Some(gradient) = GradientSettings::table(fill) {
                 table.insert("gradient".to_owned(), gradient);
             }
+
+            if let Some(pattern) = PatternSettings::table(fill, images) {
+                table.insert("pattern".to_owned(), pattern);
+            }
         }
 
         if style.use_stroke
@@ -2586,6 +2781,10 @@ fn settings_table(project: &Project, folder: &Path) -> toml::Table {
 
             if let Some(gradient) = GradientSettings::table(stroke) {
                 settings.insert("gradient".to_owned(), gradient);
+            }
+
+            if let Some(pattern) = PatternSettings::table(stroke, images) {
+                settings.insert("pattern".to_owned(), pattern);
             }
 
             settings.insert(
@@ -2777,6 +2976,8 @@ fn glyph_state(glyph: &crate::sbf::GlyphFont, source_names: &[String]) -> toml::
 
 #[cfg(test)]
 mod tests {
+    use tiny_skia::Pixmap;
+
     use super::*;
 
     pub(super) const SET: &str = r#"
@@ -2894,6 +3095,92 @@ outputs = ["date", { file = "date_large", id = "Big" }]
         assert!(
             message("output = \"out\"\n[fonts.time]\ntext = \"0\"\nsize = 20\npage_size = true\n")
                 .contains("fonts.time.page_size needs a size")
+        );
+    }
+
+    #[test]
+    fn fills_with_a_pattern_and_writes_back_the_file_it_came_from() {
+        let folder = tempfile::tempdir().unwrap();
+        let image = Pixmap::new(3, 2).unwrap().encode_png().unwrap();
+        fs::write(folder.path().join("wood.png"), &image).unwrap();
+        let font = |pattern: &str| {
+            format!(
+                "output = \"out\"\n[fonts.time]\nsources = [{{ file = \"{}\" }}]\n\
+                 text = \"0\"\nsize = 20\n{pattern}\n",
+                examples().join("fonts/ComicRelief-Regular.ttf").display()
+            )
+        };
+        let read = |pattern: &str| {
+            FontSetDocument::from_text(
+                &font(pattern),
+                folder.path().to_path_buf(),
+                &DeviceCatalog::default(),
+            )
+        };
+        let document =
+            read(r#"pattern = { image = "wood.png", scale = 0.5, repeat = "repeat-x" }"#).unwrap();
+        let project = document.set().fonts[0].project.clone();
+        let fill = project.style.as_ref().unwrap().fill.as_ref().unwrap();
+        let error = |pattern: &str| read(pattern).err().unwrap().to_string();
+
+        assert_eq!(fill.r#type, PATTERN_FILL);
+        assert_eq!(fill.pattern_texture.as_ref().unwrap().buffer, image);
+        assert_eq!(
+            document
+                .setting_of(&project, "pattern")
+                .unwrap()
+                .to_string(),
+            r#"{ image = "wood.png", scale = 0.5, repeat = "repeat-x" }"#
+        );
+        assert!(
+            error(r#"pattern = { image = "gone.png" }"#)
+                .contains("pattern.image gone.png can't be read")
+        );
+
+        // An image chosen in the studio is named from the project, and moves with it.
+        let textures = folder.path().join("textures");
+        fs::create_dir(&textures).unwrap();
+        let stone = Pixmap::new(1, 1).unwrap().encode_png().unwrap();
+        fs::write(textures.join("stone.png"), &stone).unwrap();
+        let mut document = document;
+        let mut edited = project.clone();
+        edited
+            .style
+            .as_mut()
+            .unwrap()
+            .fill
+            .as_mut()
+            .unwrap()
+            .pattern_texture
+            .as_mut()
+            .unwrap()
+            .buffer = stone;
+        document
+            .add_image(&absolute(&textures.join("stone.png")))
+            .unwrap();
+        let value = document.setting_of(&edited, "pattern").unwrap();
+        document.set_setting(0, "pattern", value).unwrap();
+        let moved = folder.path().join("moved");
+        fs::create_dir(&moved).unwrap();
+        document.save_as(&moved.join("face.toml")).unwrap();
+
+        assert!(
+            document
+                .text()
+                .contains(r#"image = "../textures/stone.png""#),
+            "{}",
+            document.text()
+        );
+        assert!(
+            error(r#"pattern = { image = "wood.png", repeat = "tile" }"#)
+                .contains("pattern.repeat is tile, expected one of repeat, repeat-x")
+        );
+        assert!(
+            error(
+                "pattern = { image = \"wood.png\" }\n\
+                 gradient = { stops = [{ at = 0, color = \"#fff\" }] }"
+            )
+            .contains("are both set, expected one")
         );
     }
 

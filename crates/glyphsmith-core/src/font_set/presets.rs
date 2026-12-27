@@ -2,8 +2,8 @@
 //! glyph group names.
 
 use super::{
-    FontSetDocument, FontSetError, FontSettings, Origin, Screens, SetFile, SetFont, font_key,
-    font_table_mut, insert_at, invalid, remove_at, unlisted_value,
+    FontSetDocument, FontSetError, FontSettings, ImageFiles, Origin, Screens, SetFile, SetFont,
+    font_key, font_table_mut, insert_at, invalid, remove_at, unlisted_value,
 };
 
 /// The size the defaults are shown at when they don't set one, as every font sets its own.
@@ -78,6 +78,7 @@ impl FontSetDocument {
             &file.output,
             &screens,
             &mut self.loader,
+            &mut ImageFiles::default(),
         )?;
 
         Ok(SetFont {

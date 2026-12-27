@@ -142,6 +142,7 @@ impl Document {
     /// Writes the settings `edits` name, as `edited` has them, into the font being edited.
     pub fn apply(&mut self, edits: &[FontEdit], edited: &Project) -> Result<()> {
         let result = edits.iter().try_for_each(|edit| match edit {
+            FontEdit::Image(path) => self.file.add_image(path),
             FontEdit::Set(key) => {
                 let value = self.file.setting_of(edited, key)?;
                 self.file.set_setting(self.active, key, value)
@@ -165,6 +166,7 @@ impl Document {
     /// resetting one removes it.
     pub fn apply_defaults(&mut self, edits: &[FontEdit], edited: &Project) -> Result<()> {
         let result = edits.iter().try_for_each(|edit| match edit {
+            FontEdit::Image(path) => self.file.add_image(path),
             FontEdit::Set(key) => {
                 let value = self.file.setting_of(edited, key)?;
                 self.file.set_default(key, Some(&value))
@@ -545,6 +547,52 @@ mod tests {
         assert!(saved_in.path().join("fonts").is_dir());
         assert!(!fonts.is_empty() && fonts.iter().all(|font| !font.is_missing()));
         assert!(!fs::read_to_string(&path).unwrap().contains(".tmp"));
+    }
+
+    #[test]
+    fn swaps_a_gradient_for_a_chosen_pattern_named_from_the_project() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("face.toml");
+        let image = folder.path().join("textures/wood.png");
+        fs::create_dir(folder.path().join("textures")).unwrap();
+        let wood = tiny_skia::Pixmap::new(2, 2).unwrap().encode_png().unwrap();
+        fs::write(&image, &wood).unwrap();
+        fs::write(
+            &path,
+            FACE.replace(
+                "size = 80\n",
+                "size = 80\ngradient = { stops = [{ at = 0, color = \"#ffffff\" }] }\n",
+            ),
+        )
+        .unwrap();
+        let mut document = Document::open(&path, &DeviceCatalog::default()).unwrap();
+        let mut edited = document.project.clone();
+        let fill = edited.style.as_mut().unwrap().fill.as_mut().unwrap();
+        fill.r#type = glyphsmith_core::bmfont::PATTERN_FILL;
+        fill.pattern_texture = Some(sbf::PatternTexture {
+            buffer: wood,
+            scale: 1.0,
+            repetition: "repeat".to_owned(),
+        });
+
+        document
+            .apply(
+                &[
+                    FontEdit::Image(image),
+                    FontEdit::Set("gradient"),
+                    FontEdit::Set("pattern"),
+                ],
+                &edited,
+            )
+            .unwrap();
+
+        let time = &document.file.set().fonts[0];
+        assert_eq!(time.value(&["gradient"]), None);
+        assert_eq!(
+            time.value(&["pattern", "image"])
+                .and_then(toml::Value::as_str),
+            Some("textures/wood.png")
+        );
     }
 
     #[test]

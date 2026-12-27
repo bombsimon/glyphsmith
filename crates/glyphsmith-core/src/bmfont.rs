@@ -16,8 +16,8 @@ use crate::kerning::Kerning;
 use crate::pack::{self, PackedAtlas, ShelfPacker};
 use crate::playdate;
 use crate::render::{
-    Cell, GlyphRenderer, GlyphStyle, GradientKind, GradientStyle, RenderedGlyph, ShadowStyle,
-    StrokeMode, StrokeStyle, VerticalMetrics, apply_variations, face_name,
+    Cell, GlyphRenderer, GlyphStyle, GradientKind, GradientStyle, PatternStyle, RenderedGlyph,
+    ShadowStyle, StrokeMode, StrokeStyle, VerticalMetrics, apply_variations, face_name,
 };
 use crate::sbf::{Fill, FontResource, Layout, Metric, Project, Shadow, Style};
 use crate::target::{ExportTarget, ONE_BIT_THRESHOLD};
@@ -29,6 +29,10 @@ pub const GRADIENT_FILL: i32 = 1;
 /// snowb's gradient type for a linear one, where anything else is radial.
 pub const LINEAR_GRADIENT: i32 = 0;
 pub const RADIAL_GRADIENT: i32 = 1;
+/// snowb's fill type for an image repeated across the glyphs.
+pub const PATTERN_FILL: i32 = 2;
+/// Pixels a pattern reaches past four ems, for strokes and shadows wider than a glyph.
+const PATTERN_REACH_MARGIN: f32 = 64.0;
 
 #[derive(Debug, Error)]
 pub enum BuildError {
@@ -387,7 +391,8 @@ impl<'a> BitmapFontBuilder<'a> {
             sharpness: font.sharp as f32,
             fill: Self::fill_color(style.fill.as_ref(), "fill", &mut warnings),
             fill_gradient: Self::gradient_style(style.fill.as_ref(), "fill", &mut warnings),
-            stroke: Self::stroke_style(style, &mut warnings),
+            fill_pattern: Self::pattern_style(style.fill.as_ref(), "fill", size, &mut warnings),
+            stroke: Self::stroke_style(style, size, &mut warnings),
             shadow: Self::shadow_style(
                 style.shadow.as_ref().filter(|_| style.use_shadow),
                 "shadow",
@@ -696,7 +701,7 @@ impl<'a> BitmapFontBuilder<'a> {
         }
     }
 
-    fn stroke_style(style: &Style, warnings: &mut Vec<String>) -> Option<StrokeStyle> {
+    fn stroke_style(style: &Style, size: f32, warnings: &mut Vec<String>) -> Option<StrokeStyle> {
         let stroke = style
             .stroke
             .as_ref()
@@ -707,9 +712,45 @@ impl<'a> BitmapFontBuilder<'a> {
             width: stroke.width as f32,
             color: Self::fill_color(Some(stroke), "stroke", warnings),
             gradient: Self::gradient_style(Some(stroke), "stroke", warnings),
+            pattern: Self::pattern_style(Some(stroke), "stroke", size, warnings),
             line_join: StrokeStyle::parse_line_join(&stroke.line_join),
             line_cap: StrokeStyle::parse_line_cap(&stroke.line_cap),
         })
+    }
+
+    fn pattern_style(
+        fill: Option<&Fill>,
+        name: &str,
+        size: f32,
+        warnings: &mut Vec<String>,
+    ) -> Option<PatternStyle> {
+        let texture = fill
+            .filter(|fill| fill.r#type == PATTERN_FILL)?
+            .pattern_texture
+            .as_ref()?;
+        let Ok(image) = Pixmap::decode_png(&texture.buffer) else {
+            warnings.push(format!(
+                "the {name} pattern isn't a PNG image, so it's drawn in its colour"
+            ));
+
+            return None;
+        };
+        let repeat = texture.repetition.as_str();
+        let scale = if texture.scale > 0.0 {
+            texture.scale as f32
+        } else {
+            1.0
+        };
+        // Past the widest glyph with its stroke and shadow, with room to spare.
+        let reach = size * 4.0 + PATTERN_REACH_MARGIN;
+
+        Some(PatternStyle::new(
+            &image,
+            scale,
+            matches!(repeat, "repeat" | "repeat-x" | ""),
+            matches!(repeat, "repeat" | "repeat-y" | ""),
+            reach,
+        ))
     }
 
     fn shadow_style(
@@ -783,11 +824,7 @@ impl<'a> BitmapFontBuilder<'a> {
                 .as_ref()
                 .and_then(|gradient| gradient.palette.first())
                 .map_or(fill.color.as_str(), |stop| stop.color.as_str()),
-            _ => {
-                warnings.push(format!("{name} patterns are drawn in its colour"));
-
-                fill.color.as_str()
-            }
+            _ => fill.color.as_str(),
         };
 
         parse_css_color(color_text).unwrap_or_else(|| {

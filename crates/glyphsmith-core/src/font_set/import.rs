@@ -4,7 +4,10 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use super::{FontSetError, edit_value, fnt, font_key, settings_table, snowb, unlisted_value};
+use super::{
+    FontSetError, ImageFiles, edit_value, fnt, font_key, settings_table, snowb, unlisted_value,
+};
+use crate::bmfont::PATTERN_FILL;
 use crate::fonts_xml::resource_id;
 use crate::sbf::Project;
 use crate::target::ExportTarget;
@@ -19,6 +22,34 @@ pub struct Imported {
     pub text: String,
     /// What was left out, like `clock.sbf: shadow`.
     pub dropped: Vec<String>,
+}
+
+/// Writes the PNG patterns a project holds into `folder`, so its settings can name them.
+fn write_patterns(
+    project: &Project,
+    name: &str,
+    folder: &Path,
+    images: &mut ImageFiles,
+) -> Result<(), FontSetError> {
+    let Some(style) = &project.style else {
+        return Ok(());
+    };
+
+    for (fill, stem) in [
+        (style.fill.as_ref(), format!("{name}-pattern")),
+        (style.stroke.as_ref(), format!("{name}-stroke-pattern")),
+    ] {
+        let texture = fill
+            .filter(|fill| fill.r#type == PATTERN_FILL)
+            .and_then(|fill| fill.pattern_texture.as_ref())
+            .filter(|texture| ImageFiles::is_png(&texture.buffer));
+
+        if let Some(texture) = texture {
+            images.write_new(folder, &stem, &texture.buffer)?;
+        }
+    }
+
+    Ok(())
 }
 
 /// The file extensions [`import`] reads.
@@ -36,6 +67,7 @@ pub fn import(paths: &[PathBuf], folder: &Path) -> Result<Imported, FontSetError
     let mut targets: Vec<ExportTarget> = Vec::new();
     let mut dropped = Vec::new();
     let mut previews: Vec<(String, String)> = Vec::new();
+    let mut images = ImageFiles::default();
 
     for path in paths {
         let file_name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -68,6 +100,7 @@ pub fn import(paths: &[PathBuf], folder: &Path) -> Result<Imported, FontSetError
             }
         }
 
+        write_patterns(&project, &name, folder, &mut images)?;
         let mut font = toml_edit::Table::new();
 
         if let Some(screen) = project
@@ -81,7 +114,7 @@ pub fn import(paths: &[PathBuf], folder: &Path) -> Result<Imported, FontSetError
             font.insert("screens", toml_edit::value(&preset));
         }
 
-        for (key, value) in settings_table(&project, folder) {
+        for (key, value) in settings_table(&project, folder, &images) {
             let unlisted = unlisted_value(&[key.as_str()]);
             let empty = matches!(&value, toml::Value::Table(table) if table.is_empty());
 

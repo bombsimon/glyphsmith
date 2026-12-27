@@ -1,10 +1,12 @@
 //! Font setup: font files, size, characters, colours, stroke and layout.
 
 use std::fs;
+use std::path::PathBuf;
 
 use eframe::egui::{self, Align, ComboBox, DragValue, Layout, Ui};
 use glyphsmith_core::bmfont::{
-    GRADIENT_FILL, LINEAR_GRADIENT, RADIAL_GRADIENT, SOLID_FILL, fit_line_to_characters,
+    GRADIENT_FILL, LINEAR_GRADIENT, PATTERN_FILL, RADIAL_GRADIENT, SOLID_FILL,
+    fit_line_to_characters,
 };
 use glyphsmith_core::font_file::extract_face;
 use glyphsmith_core::font_set::snowb::screen_name;
@@ -27,8 +29,19 @@ use crate::theme::{self, SettingAction, SettingState};
 const STROKE_MODES: [(i32, &str); 3] = [(0, "Outside"), (1, "Center"), (2, "Inside")];
 /// How a stroke turns corners, by the names canvas and snowb give them.
 const STROKE_JOINS: [(&str, &str); 3] = [("round", "Round"), ("miter", "Sharp"), ("bevel", "Cut")];
-/// One colour or a gradient.
-const PAINT_KINDS: [(bool, &str); 2] = [(false, "Colour"), (true, "Gradient")];
+/// One colour, a gradient or a pattern, numbered as snowb numbers them.
+const PAINT_KINDS: [(i32, &str); 3] = [
+    (SOLID_FILL, "Colour"),
+    (GRADIENT_FILL, "Gradient"),
+    (PATTERN_FILL, "Pattern"),
+];
+/// Which ways a pattern repeats, by the names canvas gives them.
+const PATTERN_REPEATS: [(&str, &str); 4] = [
+    ("repeat", "Both"),
+    ("repeat-x", "Across"),
+    ("repeat-y", "Down"),
+    ("no-repeat", "Once"),
+];
 /// Whether a gradient runs straight across or out from the centre.
 const GRADIENT_KINDS: [(bool, &str); 2] = [(true, "Linear"), (false, "Radial")];
 /// Whether a page size is the most the page may be or exactly what it is.
@@ -50,8 +63,11 @@ const STYLE_MENU_WIDTH: f32 = 110.0;
 const REMOVE_BUTTON_WIDTH: f32 = 22.0;
 
 /// A change to one of the font's settings, named by its key in the project file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FontEdit {
+    /// An image file chosen for a setting edited next, like a pattern, to be named from the
+    /// project.
+    Image(PathBuf),
     /// The setting has the value the edited project shows.
     Set(&'static str),
     /// The font takes the setting from where it inherits it again.
@@ -212,7 +228,7 @@ impl FontPanel {
             origins.record("text", changed);
         });
         theme::section(ui, "Appearance", |ui| {
-            Self::colors(ui, project, &mut origins)
+            self.colors(ui, project, &mut origins)
         });
         theme::section(ui, "Page", |ui| Self::layout(ui, project, &mut origins));
 
@@ -626,7 +642,7 @@ impl FontPanel {
         action
     }
 
-    fn colors(ui: &mut Ui, project: &mut Project, origins: &mut Origins) {
+    fn colors(&mut self, ui: &mut Ui, project: &mut Project, origins: &mut Origins) {
         let style = project.style.get_or_insert_default();
         // Edited on copies, so only settings someone changed are added to the project.
         let mut fill = style.fill.clone().unwrap_or_else(Self::white_fill);
@@ -642,13 +658,22 @@ impl FontPanel {
 
             changed
         });
-        let gradient_changed = Self::gradient(ui, &mut fill, true);
+        let was_gradient = fill.r#type == GRADIENT_FILL;
+        let paint_changed = self.paint(ui, &mut fill, true, origins);
+        // The kind turned off goes first, as a fill can't have a gradient and a pattern.
+        let keys = if was_gradient {
+            ["gradient", "pattern"]
+        } else {
+            ["pattern", "gradient"]
+        };
 
-        if gradient_changed {
-            style.fill = Some(fill);
+        for key in keys {
+            origins.record(key, paint_changed);
         }
 
-        origins.record("gradient", gradient_changed);
+        if paint_changed {
+            style.fill = Some(fill);
+        }
 
         let mut changed = false;
         let (_, action) = theme::setting_row(ui, "Stroke", &origins.state("stroke"), |ui| {
@@ -675,7 +700,7 @@ impl FontPanel {
                 changed |= theme::segmented(ui, &mut stroke.stroke_type, &STROKE_MODES);
             });
         });
-        changed |= Self::gradient(ui, stroke, style.use_stroke);
+        changed |= self.paint(ui, stroke, style.use_stroke, origins);
         theme::property_row(ui, "Corners", |ui| {
             ui.add_enabled_ui(style.use_stroke, |ui| {
                 let mut join = STROKE_JOINS
@@ -924,24 +949,143 @@ impl FontPanel {
     }
 
     /// Edits a solid fill colour. Gradients and patterns become solid once edited.
-    /// A choice between one colour and a gradient, and the gradient's colours when chosen.
-    fn gradient(ui: &mut Ui, fill: &mut Fill, enabled: bool) -> bool {
+    /// A choice between one colour, a gradient and a pattern, and what makes up the one
+    /// chosen.
+    fn paint(
+        &mut self,
+        ui: &mut Ui,
+        fill: &mut Fill,
+        enabled: bool,
+        origins: &mut Origins,
+    ) -> bool {
         let mut changed = false;
 
         theme::property_row(ui, "", |ui| {
             ui.add_enabled_ui(enabled, |ui| {
-                let mut gradient = fill.r#type == GRADIENT_FILL;
+                let mut kind = fill.r#type;
 
-                if theme::segmented(ui, &mut gradient, &PAINT_KINDS) {
-                    fill.r#type = if gradient { GRADIENT_FILL } else { SOLID_FILL };
+                if theme::segmented(ui, &mut kind, &PAINT_KINDS) {
+                    // A pattern needs an image before it's anything.
+                    if kind == PATTERN_FILL && fill.pattern_texture.is_none() {
+                        changed = self.choose_pattern(fill, origins);
+                    } else {
+                        fill.r#type = kind;
+                        changed = true;
+                    }
+                }
+            });
+        });
+
+        match fill.r#type {
+            GRADIENT_FILL => changed |= Self::gradient(ui, fill, enabled),
+            PATTERN_FILL => changed |= self.pattern(ui, fill, enabled, origins),
+            _ => {}
+        }
+
+        changed
+    }
+
+    /// Asks for a PNG to repeat across the glyphs, returning whether one was chosen.
+    fn choose_pattern(&mut self, fill: &mut Fill, origins: &mut Origins) -> bool {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("PNG image", &["png"])
+            .pick_file()
+        else {
+            return false;
+        };
+
+        let buffer = match fs::read(&path) {
+            Ok(bytes) if tiny_skia::Pixmap::decode_png(&bytes).is_ok() => bytes,
+            Ok(_) => {
+                self.error = Some(format!("{} isn't a PNG image", path.display()));
+
+                return false;
+            }
+            Err(error) => {
+                self.error = Some(format!("could not read {}: {error}", path.display()));
+
+                return false;
+            }
+        };
+        let texture = fill
+            .pattern_texture
+            .get_or_insert_with(|| sbf::PatternTexture {
+                scale: 1.0,
+                repetition: PATTERN_REPEATS[0].0.to_owned(),
+                ..Default::default()
+            });
+        texture.buffer = buffer;
+        fill.r#type = PATTERN_FILL;
+        origins.edits.push(FontEdit::Image(path));
+
+        true
+    }
+
+    /// The pattern's image, how large it's drawn and which ways it repeats.
+    fn pattern(
+        &mut self,
+        ui: &mut Ui,
+        fill: &mut Fill,
+        enabled: bool,
+        origins: &mut Origins,
+    ) -> bool {
+        let mut changed = false;
+        let size = fill
+            .pattern_texture
+            .as_ref()
+            .and_then(|texture| tiny_skia::Pixmap::decode_png(&texture.buffer).ok())
+            .map_or_else(String::new, |image| {
+                format!("{} × {} px", image.width(), image.height())
+            });
+
+        theme::property_row(ui, "Image", |ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                if ui.button("Choose…").clicked() {
+                    changed |= self.choose_pattern(fill, origins);
+                }
+
+                ui.label(size);
+            });
+        });
+
+        let Some(texture) = fill.pattern_texture.as_mut() else {
+            return changed;
+        };
+
+        theme::property_row(ui, "Scale", |ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                changed |= theme::number_field(
+                    ui,
+                    DragValue::new(&mut texture.scale)
+                        .range(0.05..=16.0)
+                        .speed(0.01)
+                        .suffix("×"),
+                )
+                .on_hover_text("How large the image is drawn")
+                .changed();
+            });
+        });
+        theme::property_row(ui, "Repeat", |ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                let mut repeat = PATTERN_REPEATS
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .find(|name| *name == texture.repetition)
+                    .unwrap_or(PATTERN_REPEATS[0].0);
+
+                if theme::segmented(ui, &mut repeat, &PATTERN_REPEATS) {
+                    texture.repetition = repeat.to_owned();
                     changed = true;
                 }
             });
         });
 
-        if fill.r#type != GRADIENT_FILL {
-            return changed;
-        }
+        changed
+    }
+
+    /// A gradient's kind, direction and colours.
+    fn gradient(ui: &mut Ui, fill: &mut Fill, enabled: bool) -> bool {
+        let mut changed = false;
 
         let gradient = fill
             .gradient

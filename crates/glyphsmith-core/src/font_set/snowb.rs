@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{FontSet, FontSetError, font_key, invalid};
+use super::{FontSet, FontSetError, ImageFiles, font_key, invalid};
 use crate::sbf::{self, FontResource, Project, ReferenceScreen};
 
 impl FontSet {
@@ -102,8 +102,14 @@ fn unsupported(project: &Project) -> Vec<&'static str> {
             fills
                 .into_iter()
                 .flatten()
-                .any(|fill| fill.r#type > crate::bmfont::GRADIENT_FILL),
-            "pattern fills",
+                .filter(|fill| fill.r#type == crate::bmfont::PATTERN_FILL)
+                .any(|fill| {
+                    !fill
+                        .pattern_texture
+                        .as_ref()
+                        .is_some_and(|texture| ImageFiles::is_png(&texture.buffer))
+                }),
+            "patterns that aren't PNG images",
         ),
         (layout.page > 1, "several pages"),
         (
@@ -151,6 +157,61 @@ mod tests {
     use crate::font_set::import::import;
     use crate::sbf::GlyphSource;
     use crate::test_support::sample_project;
+
+    #[test]
+    fn writes_png_patterns_beside_the_project() {
+        let folder = tempfile::tempdir().unwrap();
+        let image = tiny_skia::Pixmap::new(2, 2).unwrap().encode_png().unwrap();
+        let mut project = sample_project();
+        let style = project.style.get_or_insert_default();
+        style.fill = Some(sbf::Fill {
+            r#type: crate::bmfont::PATTERN_FILL,
+            color: "#ffffff".to_owned(),
+            pattern_texture: Some(sbf::PatternTexture {
+                buffer: image.clone(),
+                scale: 2.0,
+                repetition: "repeat-y".to_owned(),
+            }),
+            ..Default::default()
+        });
+        let mut jpeg = project.clone();
+        jpeg.style
+            .as_mut()
+            .unwrap()
+            .fill
+            .as_mut()
+            .unwrap()
+            .pattern_texture
+            .as_mut()
+            .unwrap()
+            .buffer = b"\xff\xd8\xff".to_vec();
+        let clock = folder.path().join("clock.sbf");
+        let photo = folder.path().join("photo.sbf");
+        fs::write(&clock, sbf::encode(&project)).unwrap();
+        fs::write(&photo, sbf::encode(&jpeg)).unwrap();
+
+        let imported = import(&[clock, photo], folder.path()).unwrap();
+        let path = folder.path().join("face.toml");
+        fs::write(&path, &imported.text).unwrap();
+        let set = FontSet::read(&path, &DeviceCatalog::default()).unwrap();
+
+        assert_eq!(
+            fs::read(folder.path().join("clock-pattern.png")).unwrap(),
+            image
+        );
+        assert!(
+            imported.text.contains(
+                r#"pattern = { image = "clock-pattern.png", scale = 2.0, repeat = "repeat-y" }"#
+            ),
+            "{}",
+            imported.text
+        );
+        assert_eq!(
+            imported.dropped,
+            ["photo.sbf: patterns that aren't PNG images"]
+        );
+        assert_eq!(set.fonts.len(), 2);
+    }
 
     #[test]
     fn makes_a_font_of_each_file_and_says_what_it_left_out() {

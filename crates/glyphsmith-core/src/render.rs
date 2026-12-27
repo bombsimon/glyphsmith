@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 
 use thiserror::Error;
 use tiny_skia::{
-    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path,
-    PathBuilder, Pixmap, PixmapPaint, Point, PremultipliedColorU8, RadialGradient, Shader,
-    SpreadMode, Stroke, Transform,
+    Color, FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint,
+    Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Point, PremultipliedColorU8, RadialGradient,
+    Shader, SpreadMode, Stroke, Transform,
 };
 use ttf_parser::{Face, GlyphId, OutlineBuilder, Tag, name_id};
 
@@ -49,6 +49,8 @@ pub struct StrokeStyle {
     pub color: Color,
     /// Drawn in place of the colour when set.
     pub gradient: Option<GradientStyle>,
+    /// Drawn in place of the colour when set.
+    pub pattern: Option<PatternStyle>,
     pub line_join: LineJoin,
     pub line_cap: LineCap,
 }
@@ -91,6 +93,8 @@ pub struct GlyphStyle {
     pub fill: Color,
     /// Drawn in place of the fill colour when set.
     pub fill_gradient: Option<GradientStyle>,
+    /// Drawn in place of the fill colour when set.
+    pub fill_pattern: Option<PatternStyle>,
     pub stroke: Option<StrokeStyle>,
     pub shadow: Option<ShadowStyle>,
     /// A shadow cast inside the fill, as if the glyph were cut out of a surface.
@@ -156,6 +160,46 @@ impl GradientStyle {
                 Transform::identity(),
             ),
         }
+    }
+}
+
+/// An image repeated across a glyph from the pen and the top of the line, like a canvas
+/// pattern.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatternStyle {
+    /// The image, with clear room past it along the ways it doesn't repeat.
+    tile: Pixmap,
+    scale: f32,
+}
+
+impl PatternStyle {
+    /// `reach` is the farthest, in pixels, any glyph goes from where the pattern starts.
+    pub fn new(image: &Pixmap, scale: f32, repeat_x: bool, repeat_y: bool, reach: f32) -> Self {
+        // Wrapping into clear room stands in for not repeating, in both directions.
+        let room = (reach * 2.0 / scale).ceil() as u32;
+        let width = image.width() + if repeat_x { 0 } else { room };
+        let height = image.height() + if repeat_y { 0 } else { room };
+        let mut tile = Pixmap::new(width, height).expect("a pattern tile has a size");
+        tile.draw_pixmap(
+            0,
+            0,
+            image.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+
+        Self { tile, scale }
+    }
+
+    fn shader(&self) -> Shader<'_> {
+        Pattern::new(
+            self.tile.as_ref(),
+            SpreadMode::Repeat,
+            FilterQuality::Bilinear,
+            1.0,
+            Transform::from_scale(self.scale, self.scale),
+        )
     }
 }
 
@@ -674,7 +718,12 @@ impl<'a> GlyphRenderer<'a> {
 
         let mut shadowed =
             Pixmap::new(pixmap.width(), pixmap.height()).expect("matches the glyph bitmap");
-        let fill_paint = self.paint(self.style.fill, self.style.fill_gradient.as_ref(), advance);
+        let fill_paint = self.paint(
+            self.style.fill,
+            self.style.fill_gradient.as_ref(),
+            self.style.fill_pattern.as_ref(),
+            advance,
+        );
         shadowed.fill_path(path, &fill_paint, FillRule::Winding, transform, None);
         self.draw(pixmap, path, transform, advance);
 
@@ -704,7 +753,12 @@ impl<'a> GlyphRenderer<'a> {
 
     /// Draws fill and stroke in the same order as snowb's canvas rendering.
     fn draw(&self, pixmap: &mut Pixmap, path: &Path, transform: Transform, advance: f32) {
-        let fill_paint = self.paint(self.style.fill, self.style.fill_gradient.as_ref(), advance);
+        let fill_paint = self.paint(
+            self.style.fill,
+            self.style.fill_gradient.as_ref(),
+            self.style.fill_pattern.as_ref(),
+            advance,
+        );
 
         let Some(stroke) = &self.style.stroke else {
             pixmap.fill_path(path, &fill_paint, FillRule::Winding, transform, None);
@@ -712,7 +766,12 @@ impl<'a> GlyphRenderer<'a> {
             return;
         };
 
-        let stroke_paint = self.paint(stroke.color, stroke.gradient.as_ref(), advance);
+        let stroke_paint = self.paint(
+            stroke.color,
+            stroke.gradient.as_ref(),
+            stroke.pattern.as_ref(),
+            advance,
+        );
 
         match stroke.mode {
             StrokeMode::Outer => {
@@ -748,19 +807,25 @@ impl<'a> GlyphRenderer<'a> {
         }
     }
 
-    /// The gradient across the glyph's box when there is one, or else the colour.
-    fn paint(
+    /// The gradient across the glyph's box or the pattern when there is one, or else the
+    /// colour.
+    fn paint<'style>(
         &self,
         color: Color,
         gradient: Option<&GradientStyle>,
+        pattern: Option<&'style PatternStyle>,
         advance: f32,
-    ) -> Paint<'static> {
+    ) -> Paint<'style> {
         let mut paint = Self::solid_paint(color);
 
         if let Some(shader) =
             gradient.and_then(|gradient| gradient.shader(advance, self.font_height))
         {
             paint.shader = shader;
+        }
+
+        if let Some(pattern) = pattern {
+            paint.shader = pattern.shader();
         }
 
         paint
@@ -958,6 +1023,7 @@ mod tests {
             sharpness: 0.0,
             fill: Color::WHITE,
             fill_gradient: None,
+            fill_pattern: None,
             stroke: None,
             shadow: None,
             inner_shadow: None,
@@ -971,6 +1037,7 @@ mod tests {
                 width: 8.0,
                 color,
                 gradient: None,
+                pattern: None,
                 line_join: LineJoin::Round,
                 line_cap: LineCap::Round,
             }),
@@ -1143,6 +1210,42 @@ mod tests {
         assert!(
             brightest_in_row(&radial, middle) > brightest_in_row(&radial, radial.height - 2) + 40
         );
+    }
+
+    #[test]
+    fn fills_with_a_pattern_repeated_from_the_pen() {
+        // White and black columns, each scaled to 4 pixels wide.
+        let mut stripes = Pixmap::new(2, 1).unwrap();
+        stripes.pixels_mut()[0] = Color::WHITE.premultiply().to_color_u8();
+        stripes.pixels_mut()[1] = Color::BLACK.premultiply().to_color_u8();
+        let patterned = |repeat: bool| GlyphStyle {
+            fill_pattern: Some(PatternStyle::new(&stripes, 4.0, repeat, repeat, 500.0)),
+            ..plain_style()
+        };
+        let striped = render(patterned(true), '0', None);
+        let plain = render(plain_style(), '0', None);
+        let width = striped.width as usize;
+        // Pairs of fully inked pixels 8 apart, where the stripes come round again.
+        let pairs: Vec<(u8, u8)> = (0..striped.coverage.len() - 8)
+            .filter(|&index| index % width + 8 < width)
+            .filter(|&index| plain.coverage[index] == 255 && plain.coverage[index + 8] == 255)
+            .map(|index| (striped.coverage[index], striped.coverage[index + 8]))
+            .collect();
+
+        assert_eq!(
+            (striped.width, striped.x_offset),
+            (plain.width, plain.x_offset)
+        );
+        assert!(pairs.len() > 100);
+        assert!(
+            pairs
+                .iter()
+                .all(|(first, second)| first.abs_diff(*second) <= 2)
+        );
+        assert!(pairs.iter().any(|(first, _)| *first > 200));
+        assert!(pairs.iter().any(|(first, _)| *first < 40));
+        // One 8 by 4 pixel corner of stripes, which the glyph's ink doesn't reach.
+        assert!(render(patterned(false), '0', None).is_empty());
     }
 
     #[test]
