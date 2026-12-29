@@ -131,10 +131,12 @@ impl Command {
         }
     }
 
+    #[cfg(any(test, target_os = "macos"))]
     fn id(self) -> String {
         format!("{self:?}")
     }
 
+    #[cfg(any(test, target_os = "macos"))]
     fn from_id(id: &str) -> Option<Self> {
         Self::all().find(|command| command.id() == id)
     }
