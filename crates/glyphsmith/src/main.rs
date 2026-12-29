@@ -23,6 +23,8 @@ use std::path::PathBuf;
 
 use app::StudioApp;
 use eframe::egui;
+use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
+use eframe::wgpu::PowerPreference;
 use serde::de::DeserializeOwned;
 
 fn main() -> eframe::Result {
@@ -45,6 +47,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport,
         persistence_path: screenshot::Screenshot::state_file(),
+        wgpu_options: low_power_graphics(),
         ..Default::default()
     };
 
@@ -66,11 +69,39 @@ fn main() -> eframe::Result {
     )
 }
 
+/// Graphics on the integrated GPU where there is one, unless `WGPU_POWER_PREF` says otherwise.
+///
+/// The studio draws too little to need a dedicated GPU, whose overlay takes it for a game.
+fn low_power_graphics() -> WgpuConfiguration {
+    let mut configuration = WgpuConfiguration::default();
+
+    if let WgpuSetup::CreateNew(setup) = &mut configuration.wgpu_setup {
+        setup.power_preference = PowerPreference::from_env().unwrap_or(PowerPreference::LowPower);
+    }
+
+    configuration
+}
+
 /// A setting remembered from the last launch, or its default the first time.
 fn stored<T: DeserializeOwned + Default>(storage: Option<&dyn eframe::Storage>, key: &str) -> T {
     storage
         .and_then(|storage| eframe::get_value(storage, key))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefers_the_integrated_gpu() {
+        let WgpuSetup::CreateNew(setup) = low_power_graphics().wgpu_setup else {
+            panic!("the studio makes its own graphics setup");
+        };
+
+        let expected = PowerPreference::from_env().unwrap_or(PowerPreference::LowPower);
+        assert_eq!(setup.power_preference, expected);
+    }
 }
 
 #[cfg(test)]
