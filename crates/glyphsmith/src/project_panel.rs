@@ -579,17 +579,19 @@ fn general(
     }
 
     let typed = theme::property_row(ui, "Output folder", |ui| {
-        let width =
-            (ui.available_width() - CHOOSE_BUTTON_WIDTH - ui.spacing().item_spacing.x).max(60.0);
-        let typed =
-            theme::committed_text(ui, "output folder", &set.output, "resources/fonts", width);
-        let picked = ui
-            .add_sized([CHOOSE_BUTTON_WIDTH, 22.0], egui::Button::new("Choose…"))
-            .clicked()
-            .then(|| pick_folder(folder))
-            .flatten();
+        // The button goes first, as its width depends on the system's font. A row wider than
+        // the window would widen the window again on every frame.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let button = ui
+                .add(egui::Button::new("Choose…").min_size(egui::vec2(CHOOSE_BUTTON_WIDTH, 22.0)));
+            let picked = button.clicked().then(|| pick_folder(folder)).flatten();
+            let width = ui.available_width();
+            let typed =
+                theme::committed_text(ui, "output folder", &set.output, "resources/fonts", width);
 
-        picked.or(typed)
+            picked.or(typed)
+        })
+        .inner
     });
 
     if let Some(output) = typed.map(|typed| typed.trim().to_owned())
@@ -681,5 +683,57 @@ mod tests {
                 toml::Value::String("b".to_owned()),
             ]))
         );
+    }
+
+    /// The window's size on each of the first frames it shows `pane`.
+    fn window_sizes(pane: SettingsPane) -> Vec<egui::Vec2> {
+        const FACE: &str = "output = \"fonts\"\n\n[screens.watch]\ndesign = \"round-454x454\"\n\n\
+                            [fonts.time]\nscreens = \"watch\"\ntext = \"0123\"\nsize = 80\n";
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("face.toml");
+        std::fs::write(&path, FACE).unwrap();
+        let catalog = DeviceCatalog::generic();
+        let mut document = Document::open(&path, &catalog).unwrap();
+        let mut settings = ProjectSettings {
+            open: true,
+            pane,
+            ..ProjectSettings::default()
+        };
+        let context = Context::default();
+        theme::install(&context);
+
+        (0..60)
+            .map(|frame| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1440.0, 900.0),
+                    )),
+                    time: Some(f64::from(frame) / 60.0),
+                    ..egui::RawInput::default()
+                };
+                let mut output = context.run_ui(input, |ui| {
+                    settings.show(ui.ctx(), &mut document, 0, "round-454x454", &catalog);
+                });
+                output.textures_delta.clear();
+
+                context
+                    .memory(|memory| memory.area_rect(egui::Id::unique(Some("Project Settings"))))
+                    .unwrap()
+                    .size()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn keeps_the_window_its_size_while_open() {
+        for pane in SettingsPane::ALL {
+            let sizes = window_sizes(pane);
+
+            assert!(
+                sizes.iter().all(|size| *size == sizes[0]),
+                "{pane:?} resized the window: {sizes:?}"
+            );
+        }
     }
 }
