@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 
@@ -11,7 +11,7 @@ license = "MIT"
 anyhow = "1.0.105"
 bytes = { version = "1.12.2", features = ["serde"] }
 fontdb = { version = "0.24.0", default-features = false, features = ["std", "fs", "fontconfig"] }
-glyphsmith-core = { version = "0.1.0", path = "crates/glyphsmith-core" }
+glyphsmith-core = { version = "0.2.0", path = "crates/glyphsmith-core" }
 serde = { version = "1.0.229", features = ["derive"] }
 tempfile = "3.27.0"
 tiny-skia = "0.12.0"
